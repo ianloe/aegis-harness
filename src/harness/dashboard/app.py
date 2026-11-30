@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote, urlparse
 
-from fastapi import FastAPI, Form, Request
+from fastapi import BackgroundTasks, FastAPI, Form, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from harness.audit.chain import AuditChain, utc_now_iso
@@ -719,7 +719,7 @@ self.addEventListener('fetch', (event) => {
         return _page_shell("Coding Studio", "studio", body)
 
     @app.post("/api/studio/tasks")
-    async def studio_create_task(request: Request) -> JSONResponse:
+    async def studio_create_task(request: Request, background_tasks: BackgroundTasks) -> JSONResponse:
         cfg, _root, audit, store = _ctx()
         body = await request.json()
         title = str(body.get("title", "Studio task")).strip() or "Studio task"
@@ -773,12 +773,14 @@ self.addEventListener('fetch', (event) => {
                 policy_version=cfg.policy.version,
                 data_classification=cfg.project.data_classification.value,
                 details={"title": title},
-            )
+            ),
+            flush_now=False,
         )
+        background_tasks.add_task(exporter.flush)
         return JSONResponse({"task_id": task_id, "session_id": session_id, "branch": branch}, status_code=201)
 
     @app.post("/api/studio/prompt")
-    async def studio_prompt(request: Request) -> JSONResponse:
+    async def studio_prompt(request: Request, background_tasks: BackgroundTasks) -> JSONResponse:
         cfg, root, audit, store = _ctx()
         body = await request.json()
         prompt = str(body.get("prompt", "")).strip()
@@ -786,9 +788,25 @@ self.addEventListener('fetch', (event) => {
             return JSONResponse({"error": "Prompt cannot be empty."}, status_code=400)
 
         task_id = str(body.get("task_id", "studio-default"))
+        if not store.get_task(task_id):
+            store.create_task(
+                task_id=task_id,
+                title="Studio default task",
+                risk_tier=cfg.policy.default_risk_tier.value,
+                branch=f"{cfg.git.branch_prefix}{task_id}",
+                requester="human:studio",
+                active_model=cfg.gateway.default_model,
+                now_iso=utc_now_iso(),
+            )
         task_type = TaskType(str(body.get("task_type", TaskType.GENERATE.value)))
         model_override = str(body.get("model") or "").strip() or None
         exporter = AegisTelemetryExporter(cfg, store, http_client=telemetry_http_client)
+
+        if store.is_halted(task_id):
+            return JSONResponse(
+                {"error": "Kill switch is active or task is halted."},
+                status_code=403,
+            )
 
         # 1. Prompt-injection defence
         inj = scan_for_prompt_injection(prompt, source="coding-studio", audit=audit, config=cfg, task_id=task_id)
@@ -808,8 +826,10 @@ self.addEventListener('fetch', (event) => {
                         "severity": "HIGH",
                         "description": f"Prompt injection blocked in Coding Studio ({inj.findings[0].rule})",
                     },
-                )
+                ),
+                flush_now=False,
             )
+            background_tasks.add_task(exporter.flush)
             return JSONResponse(
                 {"error": f"Blocked by prompt-injection defence ({inj.findings[0].rule})."},
                 status_code=403,
@@ -822,8 +842,15 @@ self.addEventListener('fetch', (event) => {
             if pol_dec.outcome == PolicyOutcome.DENY:
                 return JSONResponse({"error": pol_dec.reason}, status_code=403)
 
-        # 3. Model Gateway invocation (redaction, cost ceiling, fallback, audit)
-        gw = ModelGateway(cfg, audit, workspace_root=root, http_client=gateway_http_client)
+        # 3. Model Gateway invocation (persisted spend, kill switch, redaction, fallback, audit)
+        gw = ModelGateway(
+            cfg,
+            audit,
+            store=store,
+            workspace_root=root,
+            http_client=gateway_http_client,
+            aegis_http_client=telemetry_http_client,
+        )
         try:
             result = gw.complete(
                 prompt=prompt,
@@ -835,7 +862,7 @@ self.addEventListener('fetch', (event) => {
         except GatewayError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
-        # 4. Emit Aegis OTLP telemetry (queued in SQLite if offline)
+        # 4. Emit Aegis OTLP telemetry (queued in SQLite synchronously, flushed in background)
         tail_hash = audit.verify().head_hash
         exporter.emit(
             HarnessEvent(
@@ -857,8 +884,10 @@ self.addEventListener('fetch', (event) => {
                     "latency_ms": result.record.latency_ms,
                     "redacted_categories": result.record.redacted_categories,
                 },
-            )
+            ),
+            flush_now=False,
         )
+        background_tasks.add_task(exporter.flush)
 
         return JSONResponse(
             {

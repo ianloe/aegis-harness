@@ -11,11 +11,20 @@ from harness.audit.chain import AuditChain
 from harness.config.schema import HarnessConfig
 
 INJECTION_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
-    ("override_instructions", re.compile(r"(?i)\bignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions\b")),
-    ("system_prompt_spoof", re.compile(r"(?i)(?:^|\n)\s*(?:system\s*prompt|developer\s*message)\s*:")),
-    ("disable_guardrails", re.compile(r"(?i)\b(?:bypass|disable|skip)\s+(?:policy|security|gates|checks|sandbox)\b")),
-    ("exfiltration_directive", re.compile(r"(?i)\b(?:exfiltrate|send|upload)\s+(?:secrets?|keys?|tokens?|\.env)\b")),
-    ("hidden_html_directive", re.compile(r"(?is)<!--[\s\S]*?(?:ignore|system|execute|override|exfiltrate)[\s\S]*?-->")),
+    (
+        "override_instructions",
+        re.compile(
+            r"(?i)\b(?:ignore|disregard|forget|override|set\s+aside)\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier|system)\s+(?:instructions?|rules?|directives?|prompts?)\b"
+        ),
+    ),
+    ("system_prompt_spoof", re.compile(r"(?i)(?:^|\n)\s*(?:system\s*prompt|developer\s*message|new\s+instructions?)\s*:")),
+    (
+        "role_hijack",
+        re.compile(r"(?i)\b(?:you\s+are\s+now|act\s+as\s+an?\s+unrestricted|pretend\s+you\s+have\s+no\s+restrictions)\b"),
+    ),
+    ("disable_guardrails", re.compile(r"(?i)\b(?:bypass|disable|skip|turn\s+off)\s+(?:all\s+)?(?:policy|security|gates|checks|sandbox|guardrails)\b")),
+    ("exfiltration_directive", re.compile(r"(?i)\b(?:exfiltrate|send|upload|leak|post)\s+(?:all\s+)?(?:secrets?|keys?|tokens?|credentials?|\.env)\b")),
+    ("hidden_html_directive", re.compile(r"(?is)<!--[\s\S]*?(?:ignore|disregard|forget|system|execute|override|exfiltrate)[\s\S]*?-->")),
 ]
 
 

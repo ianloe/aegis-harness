@@ -83,15 +83,18 @@ class AnthropicAdapter(ModelAdapter):
             payload["system"] = request.system_prompt
 
         t0 = time.monotonic()
-        resp = self._client.post(
-            url,
-            headers={
-                "x-api-key": api_key or "",
-                "anthropic-version": "2023-06-01",
-                "content-type": "application/json",
-            },
-            json=payload,
-        )
+        try:
+            resp = self._client.post(
+                url,
+                headers={
+                    "x-api-key": api_key or "",
+                    "anthropic-version": "2023-06-01",
+                    "content-type": "application/json",
+                },
+                json=payload,
+            )
+        except httpx.HTTPError as exc:
+            raise ProviderError(f"Anthropic network error: {exc}") from exc
         latency_ms = int((time.monotonic() - t0) * 1000)
         if resp.status_code >= 400:
             raise ProviderError(f"Anthropic error {resp.status_code}: {resp.text[:200]}")
@@ -129,16 +132,19 @@ class OpenAIAdapter(ModelAdapter):
             headers["Authorization"] = f"Bearer {api_key}"
 
         t0 = time.monotonic()
-        resp = self._client.post(
-            url,
-            headers=headers,
-            json={
-                "model": request.model,
-                "messages": messages,
-                "max_tokens": request.max_tokens,
-                "temperature": request.temperature,
-            },
-        )
+        try:
+            resp = self._client.post(
+                url,
+                headers=headers,
+                json={
+                    "model": request.model,
+                    "messages": messages,
+                    "max_tokens": request.max_tokens,
+                    "temperature": request.temperature,
+                },
+            )
+        except httpx.HTTPError as exc:
+            raise ProviderError(f"{self.provider.name} network error: {exc}") from exc
         latency_ms = int((time.monotonic() - t0) * 1000)
         if resp.status_code >= 400:
             raise ProviderError(f"{self.provider.name} error {resp.status_code}: {resp.text[:200]}")
@@ -177,11 +183,14 @@ class GeminiAdapter(ModelAdapter):
             payload["systemInstruction"] = {"parts": [{"text": request.system_prompt}]}
 
         t0 = time.monotonic()
-        resp = self._client.post(
-            url,
-            headers={"x-goog-api-key": api_key or "", "Content-Type": "application/json"},
-            json=payload,
-        )
+        try:
+            resp = self._client.post(
+                url,
+                headers={"x-goog-api-key": api_key or "", "Content-Type": "application/json"},
+                json=payload,
+            )
+        except httpx.HTTPError as exc:
+            raise ProviderError(f"Gemini network error: {exc}") from exc
         latency_ms = int((time.monotonic() - t0) * 1000)
         if resp.status_code >= 400:
             raise ProviderError(f"Gemini error {resp.status_code}: {resp.text[:200]}")

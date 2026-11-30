@@ -218,12 +218,18 @@ def cmd_check(
     run_pytest: bool = typer.Option(True, "--run-tests/--skip-tests", help="Run pytest unit tests."),
 ) -> None:
     """Run pre-commit security, SAST, dependency, coverage, and diff-size checks."""
-    cfg, root, audit, _store = _open_audit_and_store()
+    cfg, root, audit, store = _open_audit_and_store()
     wf = GitWorkflow(cfg, audit, root)
     runner = GateRunner(cfg, audit, root)
+    task = store.get_task(task_id)
+    tier = RiskTier(task["risk_tier"]) if task else cfg.policy.default_risk_tier
+    changed = wf.changed_files()
+    if not changed:
+        changed = wf.diff_files_against_base()
     report = runner.run_all(
-        changed_paths=wf.changed_files(),
+        changed_paths=changed or None,
         diff_lines=wf.diff_line_count(),
+        risk_tier=tier,
         task_id=task_id,
         run_pytest=run_pytest,
     )
@@ -238,20 +244,26 @@ def cmd_check(
 def cmd_commit(
     message: str = typer.Option(..., "--message", "-m", help="Commit message."),
     task_id: str = typer.Option(..., "--task", "-t", help="Task ID for provenance trailers."),
-    approver: str = typer.Option("none", "--approver", help="Approver identifier if approved."),
     run_pytest: bool = typer.Option(True, "--run-tests/--skip-tests", help="Run pytest during gates."),
 ) -> None:
-    """Create a signed commit with AI provenance trailers after gates pass."""
+    """Create a signed commit with AI provenance trailers after gates and approvals pass."""
     cfg, root, audit, store = _open_audit_and_store()
     task = store.get_task(task_id)
-    model = (task.get("active_model") if task else None) or cfg.gateway.default_model
+    if not task:
+        console.print(f"[red]Task '{task_id}' not found.[/red] Run 'harness task start' first.")
+        raise typer.Exit(code=1)
+
+    model = task.get("active_model") or cfg.gateway.default_model
     provider = next((p.name for p in cfg.gateway.providers if model in p.models), "unknown")
+    tier = RiskTier(task["risk_tier"])
 
     wf = GitWorkflow(cfg, audit, root)
     runner = GateRunner(cfg, audit, root)
+    changed = wf.changed_files()
     report = runner.run_all(
-        changed_paths=wf.changed_files(),
+        changed_paths=changed or None,
         diff_lines=wf.diff_line_count(),
+        risk_tier=tier,
         task_id=task_id,
         run_pytest=run_pytest,
     )
@@ -261,8 +273,8 @@ def cmd_commit(
             task_id=task_id,
             model=model,
             provider=provider,
-            approver=approver,
             gate_report=report,
+            store=store,
         )
     except GitGovernanceError as exc:
         console.print(f"[red]Commit blocked:[/red] {exc}")
@@ -321,11 +333,14 @@ def cmd_approve(
     task_id: str = typer.Argument(..., help="Task ID awaiting approval."),
     approver: str = typer.Option(..., "--approver", help="Approver email or identifier."),
     notes: Optional[str] = typer.Option(None, "--notes", help="Optional approval notes."),
+    gov_office: bool = typer.Option(False, "--gov-office", help="Mark as Governance Office sign-off."),
 ) -> None:
     """Record a second-person human approval for medium or high risk tasks."""
     cfg, _root, audit, store = _open_audit_and_store()
     engine = PolicyEngine(cfg, audit, store)
-    decision = engine.record_approval(task_id=task_id, approver=approver, notes=notes)
+    decision = engine.record_approval(
+        task_id=task_id, approver=approver, notes=notes, governance_office=gov_office
+    )
     if decision.outcome == PolicyOutcome.DENY:
         console.print(f"[red]Approval denied:[/red] {decision.reason}")
         raise typer.Exit(code=1)

@@ -95,8 +95,8 @@ def test_high_risk_merge_requires_distinct_second_person_approvals(tmp_path: Pat
     m1 = engine.evaluate_merge(task_id="task-hi", passed_checks=["secrets", "sast", "deps", "tests", "diff"])
     assert m1.outcome == PolicyOutcome.REQUIRE_APPROVAL
 
-    # Second distinct approval
-    a2 = engine.record_approval(task_id="task-hi", approver="carol@example.com")
+    # Second distinct approval (with Governance Office sign-off for high tier)
+    a2 = engine.record_approval(task_id="task-hi", approver="carol@example.com", governance_office=True)
     assert a2.outcome == PolicyOutcome.ALLOW
     m2 = engine.evaluate_merge(task_id="task-hi", passed_checks=["secrets", "sast", "deps", "tests", "diff"])
     assert m2.outcome == PolicyOutcome.ALLOW

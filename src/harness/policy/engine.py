@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+import shlex
 from enum import Enum
 from fnmatch import fnmatch
 from typing import Dict, List, Optional
@@ -215,6 +216,31 @@ class PolicyEngine:
             normalised == prefix or normalised.startswith(f"{prefix} ")
             for prefix in self.config.policy.allowed_commands
         )
+        if allowed:
+            try:
+                parts = shlex.split(normalised)
+            except ValueError:
+                parts = normalised.split()
+            for arg in parts[1:]:
+                if (
+                    arg.startswith("--output")
+                    or arg in ("-o", "--exec", "-c")
+                    or ".." in arg.replace("\\", "/").split("/")
+                    or (arg.startswith("/") and not any(normalised.startswith(p) and p.startswith("/") for p in self.config.policy.allowed_commands))
+                ):
+                    return self._record(
+                        PolicyDecision(
+                            outcome=PolicyOutcome.DENY,
+                            policy_version=version,
+                            rule_id="command.unsafe_argument",
+                            reason=f"Unsafe command argument '{arg}' is not permitted.",
+                            risk_tier=tier,
+                            details={"command": normalised, "argument": arg},
+                        ),
+                        task_id=task_id,
+                        session_id=session_id,
+                        actor=actor,
+                    )
         if not allowed:
             return self._record(
                 PolicyDecision(
@@ -281,7 +307,10 @@ class PolicyEngine:
         matched_restricted = [
             path
             for path in normalised_paths
-            if any(fnmatch(path, pattern) for pattern in self.config.policy.restricted_paths)
+            if any(
+                fnmatch(path, pattern) or fnmatch(posixpath.basename(path), pattern)
+                for pattern in self.config.policy.restricted_paths
+            )
         ]
         if matched_restricted:
             return self._record(
@@ -333,12 +362,21 @@ class PolicyEngine:
             actor=actor,
         )
 
+    @staticmethod
+    def _normalise_identity(actor_name: str) -> str:
+        cleaned = actor_name.strip().lower()
+        for prefix in ("human:", "agent:"):
+            if cleaned.startswith(prefix):
+                cleaned = cleaned[len(prefix):]
+        return cleaned
+
     def record_approval(
         self,
         *,
         task_id: str,
         approver: str,
         notes: Optional[str] = None,
+        governance_office: bool = False,
     ) -> PolicyDecision:
         """Record a human approval, enforcing separation of duties (approver != requester)."""
         if not self.store:
@@ -351,7 +389,22 @@ class PolicyEngine:
         tier_cfg = self.config.policy.risk_tiers[tier]
         requester = task["requester"]
 
-        if tier_cfg.require_distinct_approver and approver.strip().lower() == requester.strip().lower():
+        norm_approver = self._normalise_identity(approver)
+        norm_requester = self._normalise_identity(requester)
+        if not norm_approver:
+            return self._record(
+                PolicyDecision(
+                    outcome=PolicyOutcome.DENY,
+                    policy_version=self.config.policy.version,
+                    rule_id="approval.invalid_identity",
+                    reason="Approver identity cannot be empty.",
+                    risk_tier=tier,
+                ),
+                task_id=task_id,
+                actor="human:unknown",
+            )
+
+        if tier_cfg.require_distinct_approver and norm_approver == norm_requester:
             return self._record(
                 PolicyDecision(
                     outcome=PolicyOutcome.DENY,
@@ -365,14 +418,15 @@ class PolicyEngine:
                 actor=f"human:{approver}",
             )
 
+        stored_notes = f"[GOV_OFFICE] {notes or ''}".strip() if governance_office else notes
         now = utc_now_iso()
         self.store.record_approval(
             task_id=task_id,
             requester=requester,
-            approver=approver,
+            approver=norm_approver,
             risk_tier=tier.value,
             decision="approved",
-            notes=notes,
+            notes=stored_notes,
             now_iso=now,
         )
         self.audit.append(
@@ -430,13 +484,14 @@ class PolicyEngine:
             )
 
         approvals = self.store.list_approvals(task_id)
+        norm_req = self._normalise_identity(task["requester"])
         distinct_approvers = {
-            a["approver"].strip().lower()
+            self._normalise_identity(a["approver"])
             for a in approvals
             if a["decision"] == "approved"
             and (
                 not tier_cfg.require_distinct_approver
-                or a["approver"].strip().lower() != task["requester"].strip().lower()
+                or self._normalise_identity(a["approver"]) != norm_req
             )
         }
         if len(distinct_approvers) < tier_cfg.required_approvals:
@@ -457,6 +512,27 @@ class PolicyEngine:
                 ),
                 task_id=task_id,
             )
+
+        if tier_cfg.require_governance_office:
+            has_gov_office = any(
+                a["decision"] == "approved"
+                and (
+                    "[GOV_OFFICE]" in str(a.get("notes") or "")
+                    or "gov" in self._normalise_identity(a["approver"])
+                )
+                for a in approvals
+            )
+            if not has_gov_office:
+                return self._record(
+                    PolicyDecision(
+                        outcome=PolicyOutcome.REQUIRE_APPROVAL,
+                        policy_version=self.config.policy.version,
+                        rule_id="merge.governance_office",
+                        reason=f"{tier.value} tier requires Governance Office sign-off.",
+                        risk_tier=tier,
+                    ),
+                    task_id=task_id,
+                )
 
         return self._record(
             PolicyDecision(

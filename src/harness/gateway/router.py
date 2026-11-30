@@ -13,8 +13,9 @@ import httpx
 from cryptography.fernet import Fernet
 from pydantic import BaseModel, Field
 
-from harness.audit.chain import AuditChain
-from harness.config.schema import DataClassification, HarnessConfig, ProviderConfig, TaskType
+from harness.audit.chain import AuditChain, utc_now_iso
+from harness.audit.store import StateStore
+from harness.config.schema import DataClassification, HarnessConfig, ProviderConfig, RoutingRule, TaskType
 from harness.gateway.adapters import ModelAdapter, ModelRequest, ModelResponse, ProviderError, build_adapter
 from harness.gateway.pricing import estimate_cost_usd
 from harness.gateway.redactor import redact_prompt
@@ -65,14 +66,18 @@ class ModelGateway:
         config: HarnessConfig,
         audit: AuditChain,
         *,
+        store: Optional[StateStore] = None,
         workspace_root: Optional[Path] = None,
         http_client: Optional[httpx.Client] = None,
+        aegis_http_client: Optional[httpx.Client] = None,
         adapters: Optional[Dict[str, ModelAdapter]] = None,
     ) -> None:
         self.config = config
         self.audit = audit
+        self.store = store
         self.workspace_root = (workspace_root or Path.cwd()).resolve()
         self._http_client = http_client
+        self._aegis_http_client = aegis_http_client
         self._adapters = adapters or {}
         self._task_spend_usd: Dict[str, float] = {}
 
@@ -102,6 +107,13 @@ class ModelGateway:
             return False, f"Model '{model}' is not in gateway.allowed_models."
         return True, "Model permitted by project allow-list."
 
+    def _matching_rule(self, task_type: TaskType) -> Optional[RoutingRule]:
+        repo_rank = CLASSIFICATION_ORDER[self.config.project.data_classification]
+        for rule in self.config.gateway.routing_rules:
+            if rule.task_type == task_type and repo_rank >= CLASSIFICATION_ORDER[rule.min_classification]:
+                return rule
+        return None
+
     def resolve_candidates(
         self,
         task_type: TaskType,
@@ -111,12 +123,41 @@ class ModelGateway:
         if model_override:
             return [model_override]
 
-        repo_rank = CLASSIFICATION_ORDER[self.config.project.data_classification]
-        for rule in self.config.gateway.routing_rules:
-            if rule.task_type == task_type and repo_rank >= CLASSIFICATION_ORDER[rule.min_classification]:
-                return [rule.primary_model, *rule.fallback_models]
+        rule = self._matching_rule(task_type)
+        if rule:
+            return [rule.primary_model, *rule.fallback_models]
 
         return [self.config.gateway.default_model]
+
+    def _check_remote_gate(self, task_id: str, session_id: str, actor: str) -> None:
+        if not self.config.aegis.poll_gate_before_call:
+            return
+        token = os.environ.get(self.config.aegis.token_env_var, "").strip()
+        if not token and self._aegis_http_client is None:
+            return
+        client = self._aegis_http_client or httpx.Client(timeout=min(self.config.aegis.timeout_seconds, 3.0))
+        url = f"{self.config.aegis.endpoint.rstrip('/')}/api/assets/{self.config.project.asset_code}/gate"
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        try:
+            resp = client.get(url, headers=headers)
+            if resp.status_code == 200:
+                gate_status = str(resp.json().get("gateStatus", "ALLOW")).upper()
+                if gate_status == "SUSPENDED":
+                    self.audit.append(
+                        event_type="model_call_denied",
+                        actor=actor,
+                        outcome="deny",
+                        session_id=session_id,
+                        task_id=task_id,
+                        repository=self.config.project.name,
+                        policy_version=self.config.policy.version,
+                        data_classification=self.config.project.data_classification.value,
+                        details={"reason": "Aegis runtime gate is SUSPENDED"},
+                    )
+                    raise GatewayError(f"Aegis runtime gate for '{self.config.project.asset_code}' is SUSPENDED.")
+        except httpx.HTTPError:
+            # Fail open on transient network unreachable; offline telemetry queue still records calls.
+            return
 
     def _encrypt_body(self, call_id: str, prompt: str, response_text: str) -> str:
         key_env = os.environ.get("HARNESS_BODY_ENCRYPTION_KEY")
@@ -153,7 +194,23 @@ class ModelGateway:
         max_tokens: int = 1024,
     ) -> GatewayResult:
         """Route, redact, invoke, cost-track, and audit a coding model call."""
-        spent = self._task_spend_usd.get(task_id, 0.0)
+        if self.store and self.store.is_halted(task_id):
+            self.audit.append(
+                event_type="model_call_denied",
+                actor=actor,
+                outcome="deny",
+                session_id=session_id,
+                task_id=task_id,
+                repository=self.config.project.name,
+                policy_version=self.config.policy.version,
+                data_classification=self.config.project.data_classification.value,
+                details={"reason": "Kill switch is active or task is halted"},
+            )
+            raise GatewayError("Kill switch is active or task is halted.")
+
+        self._check_remote_gate(task_id, session_id, actor)
+
+        spent = self.store.get_task_spend(task_id) if self.store else self._task_spend_usd.get(task_id, 0.0)
         if spent >= self.config.gateway.cost_ceiling_usd_per_task:
             self.audit.append(
                 event_type="model_call_denied",
@@ -170,6 +227,8 @@ class ModelGateway:
                 f"Task '{task_id}' has reached its USD cost ceiling "
                 f"({spent:.4f} >= {self.config.gateway.cost_ceiling_usd_per_task:.4f})."
             )
+
+        rule = self._matching_rule(task_type)
 
         redaction = redact_prompt(
             prompt,
@@ -220,6 +279,24 @@ class ModelGateway:
                 response.output_tokens,
                 is_local=provider.is_local,
             )
+            if rule and rule.max_cost_usd is not None and cost_usd > rule.max_cost_usd:
+                last_error = f"Call cost ${cost_usd:.4f} exceeded rule ceiling ${rule.max_cost_usd:.4f}."
+                self.audit.append(
+                    event_type="model_call_denied",
+                    actor=actor,
+                    outcome="deny",
+                    session_id=session_id,
+                    task_id=task_id,
+                    repository=self.config.project.name,
+                    model=response.model,
+                    policy_version=self.config.policy.version,
+                    data_classification=self.config.project.data_classification.value,
+                    details={"reason": last_error, "cost_usd": cost_usd, "rule_max_cost_usd": rule.max_cost_usd},
+                )
+                continue
+
+            if self.store:
+                self.store.add_task_spend(task_id, cost_usd, utc_now_iso())
             self._task_spend_usd[task_id] = spent + cost_usd
 
             call_id = str(uuid.uuid4())

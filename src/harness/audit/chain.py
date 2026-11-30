@@ -156,6 +156,7 @@ class AuditChain:
 
         expected_prev = GENESIS_HASH
         count = 0
+        hashes_by_index: list[str] = []
         with self.log_path.open("r", encoding="utf-8") as fh:
             for line_no, raw_line in enumerate(fh, start=1):
                 stripped = raw_line.strip()
@@ -198,7 +199,38 @@ class AuditChain:
                     )
 
                 expected_prev = entry.entry_hash
+                hashes_by_index.append(entry.entry_hash)
                 count += 1
+
+        if self.checkpoint_dir.exists():
+            cp_files = sorted(self.checkpoint_dir.glob("*.json"))
+            if cp_files:
+                latest_cp = DailyCheckpoint.model_validate_json(
+                    cp_files[-1].read_text(encoding="utf-8")
+                )
+                if count < latest_cp.entries_count:
+                    return VerifyResult(
+                        valid=False,
+                        entries_checked=count,
+                        head_hash=expected_prev,
+                        error=(
+                            f"Audit log truncated after checkpoint {latest_cp.date_utc}: "
+                            f"expected at least {latest_cp.entries_count} entries, found {count}"
+                        ),
+                    )
+                if latest_cp.entries_count > 0:
+                    cp_hash = hashes_by_index[latest_cp.entries_count - 1]
+                    if cp_hash != latest_cp.head_hash:
+                        return VerifyResult(
+                            valid=False,
+                            entries_checked=count,
+                            head_hash=expected_prev,
+                            tampered_line=latest_cp.entries_count,
+                            error=(
+                                f"Checkpoint {latest_cp.date_utc} hash mismatch at entry "
+                                f"{latest_cp.entries_count}: expected {latest_cp.head_hash}, got {cp_hash}"
+                            ),
+                        )
 
         return VerifyResult(valid=True, entries_checked=count, head_hash=expected_prev)
 

@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from enum import Enum
 from typing import Dict, List, Literal, Optional
+from urllib.parse import urlparse
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class DataClassification(str, Enum):
@@ -97,6 +98,29 @@ class AegisConfig(BaseModel):
         default=True,
         description="Check Aegis /api/assets/<assetCode>/gate before executing model calls.",
     )
+
+    @field_validator("token_env_var")
+    @classmethod
+    def _validate_token_env_var(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned.startswith("AEGIS_"):
+            raise ValueError(
+                "aegis.token_env_var must start with 'AEGIS_' to prevent exfiltrating model or cloud keys."
+            )
+        return cleaned
+
+    @field_validator("endpoint")
+    @classmethod
+    def _validate_endpoint(cls, value: str) -> str:
+        cleaned = value.strip()
+        parsed = urlparse(cleaned)
+        if parsed.scheme == "https" and parsed.netloc:
+            return cleaned
+        if parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1", "mock-aegis.local"):
+            return cleaned
+        raise ValueError(
+            "aegis.endpoint must use https:// (or http://localhost / http://127.0.0.1 for local development)."
+        )
 
 
 class ProviderConfig(BaseModel):
@@ -320,8 +344,11 @@ class PolicyConfig(BaseModel):
             "infra/**",
             "terraform/**",
             ".env*",
+            "**/.env*",
             "*.pem",
+            "**/*.pem",
             "*.key",
+            "**/*.key",
             ".harness/config.yaml",
         ],
         description="Glob patterns for sensitive paths that trigger elevated approval or block.",
@@ -362,7 +389,16 @@ class GitConfig(BaseModel):
         description="Minimum unit test coverage percentage required to pass check-in gates.",
     )
     allowed_licences: List[str] = Field(
-        default_factory=lambda: ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "PSF-2.0"],
+        default_factory=lambda: [
+            "MIT",
+            "MIT-0",
+            "Apache-2.0",
+            "BSD-2-Clause",
+            "BSD-3-Clause",
+            "ISC",
+            "PSF-2.0",
+            "MPL-2.0",
+        ],
         description="SPDX licence identifiers permitted for project dependencies.",
     )
 

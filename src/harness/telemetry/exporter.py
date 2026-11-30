@@ -210,8 +210,8 @@ class AegisTelemetryExporter(TelemetryExporter):
         # Default: export as OpenTelemetry OTLP span to Aegis /api/telemetry/pydantic
         return "/api/telemetry/pydantic", build_otlp_payload(event, asset_code)
 
-    def emit(self, event: HarnessEvent) -> None:
-        """Record an OpenTelemetry span, enqueue idempotently, and attempt delivery."""
+    def emit(self, event: HarnessEvent, *, flush_now: bool = True) -> None:
+        """Record an OpenTelemetry span, enqueue idempotently, and optionally flush."""
         enriched = self._enrich_controls(event)
         with tracer.start_as_current_span(f"harness.{enriched.event_type.value}") as span:
             span.set_attribute("harness.event_id", enriched.event_id)
@@ -224,7 +224,8 @@ class AegisTelemetryExporter(TelemetryExporter):
                 payload_json=json.dumps(payload),
                 created_at=enriched.timestamp,
             )
-        self.flush()
+        if flush_now:
+            self.flush()
 
     def _send_one(self, event_id: str, endpoint: str, payload_json: str) -> None:
         token = os.environ.get(self.config.aegis.token_env_var, "")

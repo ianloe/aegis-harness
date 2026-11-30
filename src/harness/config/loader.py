@@ -109,4 +109,32 @@ def init_workspace(
         base_branch=cfg.git.base_branch,
         remote_url=None if cfg.project.local_git_only else cfg.project.repository_url,
     )
+    ensure_harness_gitignore(workspace)
     return config_path, cfg, git_created
+
+
+HARNESS_GITIGNORE_ENTRIES = [
+    ".harness/state.db",
+    ".harness/audit.jsonl",
+    ".harness/audit.lock",
+    ".harness/checkpoints/",
+    ".harness/keys/",
+    ".harness/bodies/",
+    ".harness/worktrees/",
+    ".env",
+    "*.key",
+    "*.pem",
+]
+
+
+def ensure_harness_gitignore(root: Path) -> Path:
+    """Ensure `.gitignore` excludes sensitive Harness runtime files and keys."""
+    gi_path = root / ".gitignore"
+    existing_lines = gi_path.read_text(encoding="utf-8").splitlines() if gi_path.exists() else []
+    missing = [entry for entry in HARNESS_GITIGNORE_ENTRIES if entry not in existing_lines]
+    if missing:
+        prefix = "\n" if existing_lines and existing_lines[-1] != "" else ""
+        addition = prefix + "# Aegis Harness runtime state & secrets\n" + "\n".join(missing) + "\n"
+        with gi_path.open("a", encoding="utf-8") as fh:
+            fh.write(addition)
+    return gi_path

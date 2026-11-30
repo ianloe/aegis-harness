@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     requester TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'active',
     active_model TEXT,
+    task_spend_usd REAL NOT NULL DEFAULT 0.0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -60,6 +61,13 @@ CREATE TABLE IF NOT EXISTS checkpoints (
     sent_to_aegis INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS kill_switches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    reason TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    halted_at TEXT NOT NULL
+);
 """
 
 
@@ -79,6 +87,9 @@ class StateStore:
     def _init_schema(self) -> None:
         with self._connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+            if "task_spend_usd" not in cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN task_spend_usd REAL NOT NULL DEFAULT 0.0")
 
     def create_task(
         self,
@@ -140,7 +151,7 @@ class StateStore:
                 (session_id, task_id, actor, model, now_iso),
             )
 
-    def halt_all_sessions(self, now_iso: str) -> int:
+    def halt_all_sessions(self, now_iso: str, reason: str = "Operator kill switch") -> int:
         with self._connect() as conn:
             cur = conn.execute(
                 "UPDATE sessions SET status = 'killed', ended_at = ? WHERE status = 'active'",
@@ -150,7 +161,50 @@ class StateStore:
                 "UPDATE tasks SET status = 'halted', updated_at = ? WHERE status = 'active'",
                 (now_iso,),
             )
+            conn.execute(
+                "INSERT INTO kill_switches (reason, active, halted_at) VALUES (?, 1, ?)",
+                (reason, now_iso),
+            )
             return cur.rowcount
+
+    def is_halted(self, task_id: Optional[str] = None) -> bool:
+        with self._connect() as conn:
+            ks = conn.execute("SELECT 1 FROM kill_switches WHERE active = 1 LIMIT 1").fetchone()
+            if ks is not None:
+                return True
+            if task_id:
+                row = conn.execute("SELECT status FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+                if row and row["status"] == "halted":
+                    return True
+            return False
+
+    def clear_killswitch(self) -> None:
+        with self._connect() as conn:
+            conn.execute("UPDATE kill_switches SET active = 0 WHERE active = 1")
+
+    def get_task_spend(self, task_id: str) -> float:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT task_spend_usd FROM tasks WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+            return float(row["task_spend_usd"]) if row else 0.0
+
+    def add_task_spend(self, task_id: str, amount_usd: float, now_iso: str) -> float:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE tasks
+                SET task_spend_usd = task_spend_usd + ?, updated_at = ?
+                WHERE task_id = ?
+                """,
+                (amount_usd, now_iso, task_id),
+            )
+            row = conn.execute(
+                "SELECT task_spend_usd FROM tasks WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+            return float(row["task_spend_usd"]) if row else amount_usd
 
     def record_checkpoint(
         self,
@@ -223,7 +277,7 @@ class StateStore:
                 """
                 SELECT * FROM telemetry_queue
                 WHERE status = 'pending'
-                ORDER BY created_at ASC
+                ORDER BY attempts ASC, created_at ASC
                 LIMIT ?
                 """,
                 (limit,),

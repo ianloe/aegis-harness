@@ -3,12 +3,27 @@
 from __future__ import annotations
 
 import subprocess
+from fnmatch import fnmatch
 from pathlib import Path
 from typing import List, Optional
 
 from harness.audit.chain import AuditChain
+from harness.audit.store import StateStore
 from harness.config.schema import HarnessConfig
 from harness.gitops.gates import GateSuiteReport
+from harness.policy.engine import PolicyEngine, PolicyOutcome
+
+FORBIDDEN_STAGE_PATTERNS = [
+    ".harness/keys/*",
+    ".harness/state.db",
+    ".harness/audit.jsonl",
+    ".harness/audit.lock",
+    ".harness/bodies/*",
+    ".env",
+    ".env.*",
+    "*.key",
+    "*.pem",
+]
 
 
 class GitGovernanceError(RuntimeError):
@@ -69,13 +84,27 @@ class GitWorkflow:
         return branch
 
     def changed_files(self) -> List[str]:
-        """Return staged and unstaged modified file paths relative to repo root."""
-        proc = self._git("status", "--porcelain", check=False)
+        """Return staged and untracked file paths individually (`-uall`) relative to repo root."""
+        proc = self._git("status", "--porcelain", "-uall", check=False)
         files: List[str] = []
         for line in proc.stdout.splitlines():
             if len(line) >= 4:
-                files.append(line[3:].strip())
+                path_part = line[3:].strip()
+                if " -> " in path_part:
+                    path_part = path_part.split(" -> ", 1)[1].strip()
+                files.append(path_part.strip('"'))
         return files
+
+    def diff_files_against_base(self) -> List[str]:
+        """Return files changed relative to `base_branch` (for PR/agent branches in CI)."""
+        base = self.config.git.base_branch
+        if self.current_branch() == base:
+            return []
+        for ref in (f"origin/{base}...HEAD", f"{base}...HEAD"):
+            proc = self._git("diff", "--name-only", ref, check=False)
+            if proc.returncode == 0 and proc.stdout.strip():
+                return [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+        return []
 
     def diff_line_count(self) -> int:
         """Return total added + removed lines in the working tree."""
@@ -96,9 +125,10 @@ class GitWorkflow:
         provider: str,
         approver: str = "none",
         gate_report: GateSuiteReport,
+        store: Optional[StateStore] = None,
         sign: Optional[bool] = None,
     ) -> str:
-        """Stage and commit changes with AI provenance trailers after gates pass."""
+        """Stage and commit changes with AI provenance trailers after gates and policy pass."""
         branch = self.current_branch()
         if branch == self.config.git.base_branch:
             raise GitGovernanceError(
@@ -110,18 +140,45 @@ class GitWorkflow:
             failed = [r.name for r in gate_report.results if not r.passed]
             raise GitGovernanceError(f"Commit blocked by failed gate(s): {', '.join(failed)}")
 
+        resolved_approver = approver
+        if store is not None:
+            engine = PolicyEngine(self.config, self.audit, store)
+            merge_dec = engine.evaluate_merge(task_id=task_id, passed_checks=gate_report.passed_names)
+            if merge_dec.outcome != PolicyOutcome.ALLOW:
+                raise GitGovernanceError(f"Commit blocked by policy: {merge_dec.reason}")
+            approvals = [a["approver"] for a in store.list_approvals(task_id) if a["decision"] == "approved"]
+            if approvals:
+                resolved_approver = ", ".join(dict.fromkeys(approvals))
+
+        # Refuse to stage or commit runtime secrets, keys, audit logs, or state DB
+        for path in self.changed_files():
+            if any(fnmatch(path, pat) or fnmatch(Path(path).name, pat) for pat in FORBIDDEN_STAGE_PATTERNS):
+                raise GitGovernanceError(
+                    f"Refusing to commit sensitive Harness/secret file '{path}'. Add it to .gitignore."
+                )
+
         must_sign = self.config.policy.require_signed_commits if sign is None else sign
         trailers = format_provenance_trailers(
             model=model,
             provider=provider,
             task_id=task_id,
             policy_version=self.config.policy.version,
-            approver=approver,
+            approver=resolved_approver,
         )
         full_message = f"{message.strip()}\n\n{trailers}"
 
+        diff_lines = self.diff_line_count()
         self._git("add", "-A")
-        commit_args = ["commit", "-m", full_message]
+        staged = self._git("diff", "--cached", "--name-only", check=False).stdout.splitlines()
+        for path in staged:
+            if any(fnmatch(path, pat) or fnmatch(Path(path).name, pat) for pat in FORBIDDEN_STAGE_PATTERNS):
+                self._git("reset", "HEAD", "--", path, check=False)
+                raise GitGovernanceError(f"Refusing to commit staged sensitive file '{path}'.")
+
+        commit_args: List[str] = []
+        if must_sign and self.config.git.commit_signing == "ssh":
+            commit_args.extend(["-c", "gpg.format=ssh"])
+        commit_args.extend(["commit", "-m", full_message])
         if must_sign:
             commit_args.append("-S")
         proc = self._git(*commit_args, check=False)
@@ -141,7 +198,13 @@ class GitWorkflow:
             model=model,
             policy_version=self.config.policy.version,
             data_classification=self.config.project.data_classification.value,
-            details={"commit_sha": sha, "signed": must_sign, "provider": provider},
+            details={
+                "commit_sha": sha,
+                "signed": must_sign,
+                "provider": provider,
+                "ai_lines": diff_lines,
+                "total_lines": diff_lines,
+            },
         )
         return sha
 

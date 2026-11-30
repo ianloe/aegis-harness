@@ -19,6 +19,7 @@ SECRET_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
         ),
     ),
     ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("github_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
     ("aegis_token", re.compile(r"\baegis_[0-9a-fA-F]{16,}\b")),
     ("api_key", re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}\b")),
@@ -33,7 +34,12 @@ SECRET_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
 PII_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
     ("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
     ("nric_fin", re.compile(r"\b[STFGM]\d{7}[A-Z]\b")),
-    ("phone", re.compile(r"(?<!\w)(?:\+?\d{1,3}[\s-]?)?(?:\(?\d{3,4}\)?[\s-]?)\d{3,4}[\s-]?\d{4}(?!\w)")),
+    (
+        "phone",
+        re.compile(
+            r"(?<!\w)(?:\+\d{1,3}[\s-]?\(?\d{2,4}\)?[\s-]?\d{3,4}[\s-]?\d{3,4}|\(\d{3,4}\)[\s-]?\d{3,4}[\s-]?\d{4})(?!\w)"
+        ),
+    ),
 ]
 
 
