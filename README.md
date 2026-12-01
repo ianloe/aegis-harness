@@ -25,7 +25,7 @@
 
 ### Phase 4: Git Integration & Check-in Gates
 - **Branch Isolation & Signed Commits** (`src/harness/gitops/workflow.py`): Blocks direct commits to `main`, enforces `agent/<task-id>` branches, requires SSH/GPG commit signatures, and appends AI provenance trailers (`Harness-Model`, `Harness-Provider`, `Harness-Task-ID`, `Harness-Policy-Version`, `Harness-Approver`).
-- **Check-in Security Gates** (`src/harness/gitops/gates.py`): Runs secret scanning (`gitleaks` or built-in scanner), SAST (`semgrep` or built-in Python AST scanner), dependency/licence allow-list checks (`osv-scanner` + SPDX check), unit test & coverage threshold checks, and diff/path policy checks.
+- **Check-in Security Gates & Auto-Remediation Loop** (`src/harness/gitops/gates.py`, `src/harness/gitops/audit_loop.py`): Runs secret scanning (`gitleaks` or built-in scanner), SAST (`semgrep` or built-in Python AST scanner), prompt-injection scanning, dependency/licence allow-list checks (`osv-scanner` + SPDX check), unit test & coverage threshold checks, and diff/path policy checks. `harness review-fix` (and **Audit & Fix with Agent** in Coding Studio) automatically sends failed audit findings back to the coding agent and re-audits.
 - **PR Summaries & Branch Protection**: Generates Markdown PR summaries (`harness pr`) and provides GitHub/GitLab branch protection guidance (`docs/BRANCH_PROTECTION.md`, `scripts/setup_github_branch_protection.sh`, `docs/ci/github-harness-gates.yml`).
 
 ### Phase 5: Telemetry & Mock Aegis Server

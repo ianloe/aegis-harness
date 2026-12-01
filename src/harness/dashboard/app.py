@@ -34,7 +34,7 @@ from harness.config.schema import (
     TaskType,
 )
 from harness.gateway import GatewayError, ModelGateway
-from harness.gitops import GateRunner
+from harness.gitops import GateRunner, SecurityAuditLoop
 from harness.policy import PolicyEngine, PolicyOutcome
 from harness.sandbox import SandboxManager, scan_for_prompt_injection
 from harness.telemetry import (
@@ -588,6 +588,7 @@ self.addEventListener('fetch', (event) => {
             </div>
             <div class="form-row" style="display:flex;flex-direction:column;gap:8px;margin-top:14px;">
               <button type="button" id="run-gates-btn" class="secondary">Run Security Gates</button>
+              <button type="button" id="audit-fix-btn" class="secondary">Audit &amp; Fix with Agent</button>
               <button type="button" id="killswitch-btn" style="background:var(--bad);color:#fff;">Activate Kill Switch</button>
             </div>
             <div id="guard-output" class="help" style="margin-top:10px;"></div>
@@ -706,6 +707,28 @@ self.addEventListener('fetch', (event) => {
             }});
             var data = await resp.json();
             outEl.textContent = 'Gates ' + (data.passed ? 'PASSED' : 'FAILED') + ': ' + data.results.map(function(r) {{ return r.name + '=' + (r.passed ? 'ok' : 'fail'); }}).join(', ');
+          }});
+
+          document.getElementById('audit-fix-btn').addEventListener('click', async function() {{
+            var taskId = document.getElementById('task-select').value;
+            var model = document.getElementById('model-select').value;
+            outEl.textContent = 'Running security audit & agent remediation...';
+            var resp = await fetch('/api/studio/audit-fix', {{
+              method: 'POST',
+              headers: {{ 'Content-Type': 'application/json' }},
+              body: JSON.stringify({{ task_id: taskId, model: model }})
+            }});
+            var data = await resp.json();
+            if (!resp.ok) {{
+              appendMsg('msg-err', 'Audit & Fix Error', data.error || 'Failed', []);
+              return;
+            }}
+            outEl.textContent = data.passed ? 'Audit PASSED' : 'Audit found issues (sent to agent)';
+            (data.rounds || []).forEach(function(rnd) {{
+              if (rnd.remediation_response) {{
+                appendMsg('msg-ai', 'Agent Security Fix (Round ' + rnd.round_number + ')', rnd.remediation_response, ['model:' + rnd.remediation_model, 'failed:' + rnd.failed_gates.join(',')]);
+              }}
+            }});
           }});
 
           document.getElementById('killswitch-btn').addEventListener('click', async function() {{
@@ -923,6 +946,44 @@ self.addEventListener('fetch', (event) => {
             )
         )
         return JSONResponse(report.model_dump())
+
+    @app.post("/api/studio/audit-fix")
+    async def studio_audit_fix(request: Request, background_tasks: BackgroundTasks) -> JSONResponse:
+        cfg, root, audit, store = _ctx()
+        body = await request.json()
+        task_id = str(body.get("task_id", "studio-default"))
+        model_override = str(body.get("model") or "").strip() or None
+        gw = ModelGateway(
+            cfg,
+            audit,
+            store=store,
+            workspace_root=root,
+            http_client=gateway_http_client,
+            aegis_http_client=telemetry_http_client,
+        )
+        loop = SecurityAuditLoop(cfg, audit, store, root, gw)
+        result = loop.run(
+            task_id=task_id,
+            model_override=model_override,
+            max_rounds=2,
+            run_pytest=False,
+        )
+        exporter = AegisTelemetryExporter(cfg, store, http_client=telemetry_http_client)
+        exporter.emit(
+            HarnessEvent(
+                event_type=HarnessEventType.CHECK_PASS if result.passed else HarnessEventType.CHECK_FAIL,
+                task_id=task_id,
+                actor="human:studio",
+                repository=cfg.project.name,
+                policy_version=cfg.policy.version,
+                data_classification=cfg.project.data_classification.value,
+                outcome="pass" if result.passed else "fail",
+                details={"rounds_used": result.rounds_used},
+            ),
+            flush_now=False,
+        )
+        background_tasks.add_task(exporter.flush)
+        return JSONResponse(result.model_dump())
 
     @app.post("/api/studio/killswitch")
     async def studio_killswitch() -> JSONResponse:

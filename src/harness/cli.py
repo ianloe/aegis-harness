@@ -15,7 +15,8 @@ from harness.audit.store import StateStore
 from harness.config.loader import find_config_path, init_workspace, load_config
 from harness.config.schema import RiskTier
 from harness.dashboard import create_dashboard_app
-from harness.gitops import GateRunner, GitGovernanceError, GitWorkflow
+from harness.gateway import ModelGateway
+from harness.gitops import GateRunner, GitGovernanceError, GitWorkflow, SecurityAuditLoop
 from harness.policy import PolicyEngine, PolicyOutcome
 from harness.sandbox import SandboxManager
 from harness.telemetry import compute_metrics
@@ -237,6 +238,38 @@ def cmd_check(
         status = "[green]PASS[/green]" if res.passed else "[red]FAIL[/red]"
         console.print(f"{status} {res.name} ({res.scanner}): {res.summary}")
     if not report.passed:
+        raise typer.Exit(code=1)
+
+
+@app.command("review-fix")
+def cmd_review_fix(
+    task_id: str = typer.Option("no-task", "--task", "-t", help="Task ID for audit and cost tracking."),
+    model: Optional[str] = typer.Option(None, "--model", "-m", help="Optional model override for remediation."),
+    max_rounds: int = typer.Option(2, "--max-rounds", min=1, max=5, help="Maximum audit/remediation rounds."),
+    run_pytest: bool = typer.Option(False, "--run-tests/--skip-tests", help="Run pytest unit tests."),
+) -> None:
+    """Run post-coding security audit and send findings back to the coding agent to fix."""
+    cfg, root, audit, store = _open_audit_and_store()
+    wf = GitWorkflow(cfg, audit, root)
+    task = store.get_task(task_id)
+    tier = RiskTier(task["risk_tier"]) if task else cfg.policy.default_risk_tier
+    changed = wf.changed_files() or wf.diff_files_against_base()
+    gw = ModelGateway(cfg, audit, store=store, workspace_root=root)
+    loop = SecurityAuditLoop(cfg, audit, store, root, gw)
+    result = loop.run(
+        task_id=task_id,
+        changed_paths=changed or None,
+        diff_lines=wf.diff_line_count(),
+        risk_tier=tier,
+        model_override=model,
+        max_rounds=max_rounds,
+        run_pytest=run_pytest,
+    )
+    for rnd in result.rounds:
+        console.print(f"Round {rnd.round_number}: {'PASS' if rnd.passed else 'FAIL'}")
+        if rnd.remediation_response:
+            console.print(f"[cyan]Agent Remediation ({rnd.remediation_model}):[/cyan]\n{rnd.remediation_response}")
+    if not result.passed:
         raise typer.Exit(code=1)
 
 
