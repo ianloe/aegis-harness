@@ -224,7 +224,11 @@ class PolicyEngine:
             for arg in parts[1:]:
                 if (
                     arg.startswith("--output")
-                    or arg in ("-o", "--exec", "-c")
+                    or arg.startswith("--rootdir")
+                    or arg.startswith("--import-mode")
+                    or arg.startswith("--ext-diff")
+                    or arg in ("-o", "--exec", "-c", "-p")
+                    or arg.startswith("-p")
                     or ".." in arg.replace("\\", "/").split("/")
                     or (arg.startswith("/") and not any(normalised.startswith(p) and p.startswith("/") for p in self.config.policy.allowed_commands))
                 ):
@@ -377,8 +381,9 @@ class PolicyEngine:
         approver: str,
         notes: Optional[str] = None,
         governance_office: bool = False,
+        diff_hash: Optional[str] = None,
     ) -> PolicyDecision:
-        """Record a human approval, enforcing separation of duties (approver != requester)."""
+        """Record a human approval, enforcing separation of duties and allow-list."""
         if not self.store:
             raise RuntimeError("StateStore is required to record approvals.")
         task = self.store.get_task(task_id)
@@ -402,6 +407,25 @@ class PolicyEngine:
                 ),
                 task_id=task_id,
                 actor="human:unknown",
+            )
+
+        allowlist = {
+            self._normalise_identity(item)
+            for item in self.config.policy.approver_allowlist
+            if self._normalise_identity(item)
+        }
+        if allowlist and norm_approver not in allowlist:
+            return self._record(
+                PolicyDecision(
+                    outcome=PolicyOutcome.DENY,
+                    policy_version=self.config.policy.version,
+                    rule_id="approval.not_allowlisted",
+                    reason=f"Approver '{approver}' is not in policy.approver_allowlist.",
+                    risk_tier=tier,
+                    details={"approver": approver},
+                ),
+                task_id=task_id,
+                actor=f"human:{approver}",
             )
 
         if tier_cfg.require_distinct_approver and norm_approver == norm_requester:
@@ -428,6 +452,7 @@ class PolicyEngine:
             decision="approved",
             notes=stored_notes,
             now_iso=now,
+            diff_hash=diff_hash,
         )
         self.audit.append(
             event_type="approval_granted",
@@ -439,7 +464,7 @@ class PolicyEngine:
             risk_tier=tier.value,
             policy_version=self.config.policy.version,
             data_classification=self.config.project.data_classification.value,
-            details={"requester": requester, "approver": approver, "notes": notes},
+            details={"requester": requester, "approver": approver, "notes": notes, "diff_hash": diff_hash},
         )
         return self._record(
             PolicyDecision(
@@ -448,7 +473,7 @@ class PolicyEngine:
                 rule_id="approval.recorded",
                 reason=f"Approval recorded by {approver}.",
                 risk_tier=tier,
-                details={"approver": approver},
+                details={"approver": approver, "diff_hash": diff_hash},
             ),
             task_id=task_id,
             actor=f"human:{approver}",
@@ -459,6 +484,7 @@ class PolicyEngine:
         *,
         task_id: str,
         passed_checks: List[str],
+        diff_hash: Optional[str] = None,
     ) -> PolicyDecision:
         """Verify all required checks and human approvals for a task before merge."""
         if not self.store:
@@ -485,14 +511,25 @@ class PolicyEngine:
 
         approvals = self.store.list_approvals(task_id)
         norm_req = self._normalise_identity(task["requester"])
-        distinct_approvers = {
-            self._normalise_identity(a["approver"])
+        allowlist = {
+            self._normalise_identity(item)
+            for item in self.config.policy.approver_allowlist
+            if self._normalise_identity(item)
+        }
+        valid_approvals = [
+            a
             for a in approvals
             if a["decision"] == "approved"
             and (
                 not tier_cfg.require_distinct_approver
                 or self._normalise_identity(a["approver"]) != norm_req
             )
+            and (not allowlist or self._normalise_identity(a["approver"]) in allowlist)
+            and (diff_hash is None or a.get("diff_hash") == diff_hash)
+        ]
+        distinct_approvers = {
+            self._normalise_identity(a["approver"])
+            for a in valid_approvals
         }
         if len(distinct_approvers) < tier_cfg.required_approvals:
             return self._record(
@@ -501,26 +538,33 @@ class PolicyEngine:
                     policy_version=self.config.policy.version,
                     rule_id="merge.human_approvals",
                     reason=(
-                        f"{tier.value} tier requires {tier_cfg.required_approvals} distinct human approval(s); "
-                        f"currently has {len(distinct_approvers)}."
+                        f"{tier.value} tier requires {tier_cfg.required_approvals} distinct human approval(s)"
+                        + (" for the current diff" if diff_hash else "")
+                        + f"; currently has {len(distinct_approvers)}."
                     ),
                     risk_tier=tier,
                     details={
                         "required": tier_cfg.required_approvals,
                         "received": len(distinct_approvers),
+                        "diff_hash": diff_hash,
                     },
                 ),
                 task_id=task_id,
             )
 
         if tier_cfg.require_governance_office:
+            gov_office_set = {
+                self._normalise_identity(g)
+                for g in self.config.policy.governance_office_approvers
+                if self._normalise_identity(g)
+            }
             has_gov_office = any(
-                a["decision"] == "approved"
-                and (
-                    "[GOV_OFFICE]" in str(a.get("notes") or "")
-                    or "gov" in self._normalise_identity(a["approver"])
+                (
+                    self._normalise_identity(a["approver"]) in gov_office_set
+                    if gov_office_set
+                    else "[GOV_OFFICE]" in str(a.get("notes") or "")
                 )
-                for a in approvals
+                for a in valid_approvals
             )
             if not has_gov_office:
                 return self._record(

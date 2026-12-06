@@ -235,8 +235,13 @@ def cmd_check(
         run_pytest=run_pytest,
     )
     for res in report.results:
-        status = "[green]PASS[/green]" if res.passed else "[red]FAIL[/red]"
-        console.print(f"{status} {res.name} ({res.scanner}): {res.summary}")
+        badge = {
+            "pass": "[green]PASS[/green]",
+            "fail": "[red]FAIL[/red]",
+            "error": "[red]ERROR[/red]",
+            "skipped": "[yellow]SKIPPED[/yellow]",
+        }.get(res.status, "[red]FAIL[/red]")
+        console.print(f"{badge} {res.name} ({res.scanner}): {res.summary}")
     if not report.passed:
         raise typer.Exit(code=1)
 
@@ -247,6 +252,7 @@ def cmd_review_fix(
     model: Optional[str] = typer.Option(None, "--model", "-m", help="Optional model override for remediation."),
     max_rounds: int = typer.Option(2, "--max-rounds", min=1, max=5, help="Maximum audit/remediation rounds."),
     run_pytest: bool = typer.Option(False, "--run-tests/--skip-tests", help="Run pytest unit tests."),
+    apply: bool = typer.Option(True, "--apply/--no-apply", help="Apply remediation patches returned by the agent."),
 ) -> None:
     """Run post-coding security audit and send findings back to the coding agent to fix."""
     cfg, root, audit, store = _open_audit_and_store()
@@ -264,6 +270,7 @@ def cmd_review_fix(
         model_override=model,
         max_rounds=max_rounds,
         run_pytest=run_pytest,
+        auto_apply=apply,
     )
     for rnd in result.rounds:
         console.print(f"Round {rnd.round_number}: {'PASS' if rnd.passed else 'FAIL'}")
@@ -369,10 +376,16 @@ def cmd_approve(
     gov_office: bool = typer.Option(False, "--gov-office", help="Mark as Governance Office sign-off."),
 ) -> None:
     """Record a second-person human approval for medium or high risk tasks."""
-    cfg, _root, audit, store = _open_audit_and_store()
+    cfg, root, audit, store = _open_audit_and_store()
+    wf = GitWorkflow(cfg, audit, root)
+    diff_hash = wf.diff_hash() if (root / ".git").exists() else None
     engine = PolicyEngine(cfg, audit, store)
     decision = engine.record_approval(
-        task_id=task_id, approver=approver, notes=notes, governance_office=gov_office
+        task_id=task_id,
+        approver=approver,
+        notes=notes,
+        governance_office=gov_office,
+        diff_hash=diff_hash,
     )
     if decision.outcome == PolicyOutcome.DENY:
         console.print(f"[red]Approval denied:[/red] {decision.reason}")

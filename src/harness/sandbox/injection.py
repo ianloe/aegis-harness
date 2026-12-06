@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import List, Tuple
 
 from pydantic import BaseModel, Field
@@ -43,6 +44,15 @@ class InjectionScanResult(BaseModel):
     findings: List[InjectionFinding] = Field(default_factory=list)
 
 
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff]")
+
+
+def _normalise_for_scan(content: str) -> str:
+    """Apply NFKC normalisation and strip zero-width/direction-override characters."""
+    nfkc = unicodedata.normalize("NFKC", content)
+    return _ZERO_WIDTH_RE.sub("", nfkc)
+
+
 def scan_for_prompt_injection(
     content: str,
     *,
@@ -52,9 +62,10 @@ def scan_for_prompt_injection(
     task_id: str = "no-task",
 ) -> InjectionScanResult:
     """Detect prompt-injection attempts and log incidents to the audit chain."""
+    normalised = _normalise_for_scan(content)
     findings: List[InjectionFinding] = []
     for rule, pattern in INJECTION_PATTERNS:
-        match = pattern.search(content)
+        match = pattern.search(normalised)
         if match:
             findings.append(
                 InjectionFinding(

@@ -8,7 +8,7 @@ services:
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - AGNES_API_KEY=${AGNES_API_KEY:-}
     ports:
-      - "8787:8787"
+      - "127.0.0.1:${HARNESS_PORT:-8787}:8787"
     volumes:
       - ./:/workspace
     working_dir: /workspace

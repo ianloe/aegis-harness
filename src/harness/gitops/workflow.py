@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import subprocess
 from fnmatch import fnmatch
 from pathlib import Path
@@ -107,14 +108,47 @@ class GitWorkflow:
         return []
 
     def diff_line_count(self) -> int:
-        """Return total added + removed lines in the working tree."""
+        """Return total added + removed lines in the working tree, including untracked files."""
         proc = self._git("diff", "--numstat", "HEAD", check=False)
         total = 0
         for line in proc.stdout.splitlines():
             parts = line.split("\t")
             if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
                 total += int(parts[0]) + int(parts[1])
+        untracked = self._git("ls-files", "--others", "--exclude-standard", check=False)
+        for rel in untracked.stdout.splitlines():
+            rel = rel.strip()
+            if not rel:
+                continue
+            fp = (self.root / rel).resolve()
+            if fp.is_relative_to(self.root) and fp.is_file():
+                try:
+                    total += len(fp.read_bytes().splitlines())
+                except OSError:
+                    pass
         return total
+
+    def diff_hash(self) -> str:
+        """Compute a deterministic SHA-256 digest of the working-tree diff and untracked files."""
+        hasher = hashlib.sha256()
+        diff_proc = subprocess.run(
+            ["git", "diff", "HEAD"],
+            cwd=self.root,
+            capture_output=True,
+            check=False,
+        )
+        hasher.update(diff_proc.stdout)
+        untracked = self._git("ls-files", "--others", "--exclude-standard", check=False)
+        for rel in sorted(ln.strip() for ln in untracked.stdout.splitlines() if ln.strip()):
+            fp = (self.root / rel).resolve()
+            if fp.is_relative_to(self.root) and fp.is_file():
+                hasher.update(rel.encode("utf-8") + b"\x00")
+                try:
+                    hasher.update(fp.read_bytes())
+                except OSError:
+                    pass
+                hasher.update(b"\x00")
+        return hasher.hexdigest()
 
     def commit(
         self,
@@ -143,7 +177,11 @@ class GitWorkflow:
         resolved_approver = approver
         if store is not None:
             engine = PolicyEngine(self.config, self.audit, store)
-            merge_dec = engine.evaluate_merge(task_id=task_id, passed_checks=gate_report.passed_names)
+            merge_dec = engine.evaluate_merge(
+                task_id=task_id,
+                passed_checks=gate_report.passed_names,
+                diff_hash=self.diff_hash(),
+            )
             if merge_dec.outcome != PolicyOutcome.ALLOW:
                 raise GitGovernanceError(f"Commit blocked by policy: {merge_dec.reason}")
             approvals = [a["approver"] for a in store.list_approvals(task_id) if a["decision"] == "approved"]

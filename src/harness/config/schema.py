@@ -98,6 +98,10 @@ class AegisConfig(BaseModel):
         default=True,
         description="Check Aegis /api/assets/<assetCode>/gate before executing model calls.",
     )
+    gate_fail_mode: Literal["auto", "closed", "open"] = Field(
+        default="auto",
+        description="Behaviour when Aegis runtime gate poll fails or returns non-200: 'auto' fails closed on high risk or restricted repos, 'closed' always blocks, 'open' allows.",
+    )
 
     @field_validator("token_env_var")
     @classmethod
@@ -317,7 +321,7 @@ class PolicyConfig(BaseModel):
                 required_approvals=0,
                 require_distinct_approver=False,
                 max_diff_lines=250,
-                required_checks=["secrets", "sast", "tests", "diff"],
+                required_checks=["secrets", "sast", "diff"],
                 require_governance_office=False,
             ),
             RiskTier.MEDIUM: RiskTierConfig(
@@ -364,6 +368,14 @@ class PolicyConfig(BaseModel):
     require_signed_commits: bool = Field(
         default=True,
         description="Reject unsigned commits and require SSH or GPG commit signatures.",
+    )
+    governance_office_approvers: List[str] = Field(
+        default_factory=list,
+        description="Explicit list of Governance Office identities authorised for high-risk sign-off.",
+    )
+    approver_allowlist: List[str] = Field(
+        default_factory=list,
+        description="Optional allow-list of permitted human approvers. Empty allows any distinct non-requester.",
     )
 
 

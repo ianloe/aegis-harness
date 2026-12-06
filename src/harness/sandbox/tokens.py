@@ -6,9 +6,12 @@ import hashlib
 import hmac
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional
 
 from pydantic import BaseModel, Field
+
+if TYPE_CHECKING:
+    from harness.audit.store import StateStore
 
 
 class ScopedTaskToken(BaseModel):
@@ -26,8 +29,13 @@ class ScopedTaskToken(BaseModel):
 class TaskTokenManager:
     """Mints, verifies, and revokes short-lived per-task tokens."""
 
-    def __init__(self, signing_secret: Optional[bytes] = None) -> None:
+    def __init__(
+        self,
+        signing_secret: Optional[bytes] = None,
+        store: Optional["StateStore"] = None,
+    ) -> None:
         self._secret = signing_secret or secrets.token_bytes(32)
+        self._store = store
         self._tokens: Dict[str, ScopedTaskToken] = {}
 
     def _sign(self, token_id: str, task_id: str, scopes: List[str], expires_at: str) -> str:
@@ -60,6 +68,8 @@ class TaskTokenManager:
 
     def verify(self, token_id: str, required_scope: str) -> bool:
         """Verify token signature, expiry, revocation status, and scope."""
+        if self._store is not None and self._store.is_token_revoked(token_id):
+            return False
         tok = self._tokens.get(token_id)
         if not tok or tok.revoked:
             return False
@@ -73,8 +83,11 @@ class TaskTokenManager:
     def revoke_all(self) -> int:
         """Immediately revoke all issued tokens (called by kill switch)."""
         count = 0
+        now_iso = datetime.now(timezone.utc).isoformat()
         for tok in self._tokens.values():
             if not tok.revoked:
                 tok.revoked = True
+                if self._store is not None:
+                    self._store.revoke_token(tok.token_id, now_iso)
                 count += 1
         return count

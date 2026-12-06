@@ -129,6 +129,18 @@ class ModelGateway:
 
         return [self.config.gateway.default_model]
 
+    def _should_fail_closed(self, task_id: str) -> bool:
+        mode = self.config.aegis.gate_fail_mode
+        if mode == "closed":
+            return True
+        if mode == "open":
+            return False
+        if self.config.project.data_classification == DataClassification.RESTRICTED:
+            return True
+        task = self.store.get_task(task_id) if self.store else None
+        tier = task["risk_tier"] if task else self.config.policy.default_risk_tier.value
+        return tier == "high"
+
     def _check_remote_gate(self, task_id: str, session_id: str, actor: str) -> None:
         if not self.config.aegis.poll_gate_before_call:
             return
@@ -138,26 +150,55 @@ class ModelGateway:
         client = self._aegis_http_client or httpx.Client(timeout=min(self.config.aegis.timeout_seconds, 3.0))
         url = f"{self.config.aegis.endpoint.rstrip('/')}/api/assets/{self.config.project.asset_code}/gate"
         headers = {"Authorization": f"Bearer {token}"} if token else {}
+        fail_closed = self._should_fail_closed(task_id)
         try:
             resp = client.get(url, headers=headers)
-            if resp.status_code == 200:
-                gate_status = str(resp.json().get("gateStatus", "ALLOW")).upper()
-                if gate_status == "SUSPENDED":
-                    self.audit.append(
-                        event_type="model_call_denied",
-                        actor=actor,
-                        outcome="deny",
-                        session_id=session_id,
-                        task_id=task_id,
-                        repository=self.config.project.name,
-                        policy_version=self.config.policy.version,
-                        data_classification=self.config.project.data_classification.value,
-                        details={"reason": "Aegis runtime gate is SUSPENDED"},
-                    )
-                    raise GatewayError(f"Aegis runtime gate for '{self.config.project.asset_code}' is SUSPENDED.")
-        except httpx.HTTPError:
-            # Fail open on transient network unreachable; offline telemetry queue still records calls.
+        except httpx.HTTPError as exc:
+            if fail_closed:
+                self.audit.append(
+                    event_type="model_call_denied",
+                    actor=actor,
+                    outcome="deny",
+                    session_id=session_id,
+                    task_id=task_id,
+                    repository=self.config.project.name,
+                    policy_version=self.config.policy.version,
+                    data_classification=self.config.project.data_classification.value,
+                    details={"reason": f"Aegis gate poll network error (fail-closed): {exc}"},
+                )
+                raise GatewayError(f"Aegis runtime gate unreachable (fail-closed): {exc}") from exc
             return
+
+        if resp.status_code != 200:
+            if fail_closed:
+                self.audit.append(
+                    event_type="model_call_denied",
+                    actor=actor,
+                    outcome="deny",
+                    session_id=session_id,
+                    task_id=task_id,
+                    repository=self.config.project.name,
+                    policy_version=self.config.policy.version,
+                    data_classification=self.config.project.data_classification.value,
+                    details={"reason": f"Aegis gate poll returned HTTP {resp.status_code} (fail-closed)"},
+                )
+                raise GatewayError(f"Aegis runtime gate returned HTTP {resp.status_code} (fail-closed).")
+            return
+
+        gate_status = str(resp.json().get("gateStatus", "ALLOW")).upper()
+        if gate_status == "SUSPENDED":
+            self.audit.append(
+                event_type="model_call_denied",
+                actor=actor,
+                outcome="deny",
+                session_id=session_id,
+                task_id=task_id,
+                repository=self.config.project.name,
+                policy_version=self.config.policy.version,
+                data_classification=self.config.project.data_classification.value,
+                details={"reason": "Aegis runtime gate is SUSPENDED"},
+            )
+            raise GatewayError(f"Aegis runtime gate for '{self.config.project.asset_code}' is SUSPENDED.")
 
     def _encrypt_body(self, call_id: str, prompt: str, response_text: str) -> str:
         key_env = os.environ.get("HARNESS_BODY_ENCRYPTION_KEY")
