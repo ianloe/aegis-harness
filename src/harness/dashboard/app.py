@@ -597,6 +597,21 @@ self.addEventListener('fetch', (event) => {
           <div class="card">
             <h2>Governed Coding Studio</h2>
             <p class="help">Every prompt is scanned for prompt injection, redacted for secrets and PII, policy-checked, audited, and emitted to Aegis (<code>{html.escape(cfg.aegis.endpoint)}</code>).</p>
+            <div id="sdd-editor-panel" style="display:none;margin-bottom:12px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--input-bg);">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                <div>
+                  <strong id="sdd-editor-title">Spec Editor</strong>
+                  <span class="help" id="sdd-editor-meta" style="margin-left:8px;"></span>
+                </div>
+                <div style="display:flex;gap:6px;align-items:center;">
+                  <button type="button" class="secondary sdd-tab-btn" data-file="spec.md">spec.md</button>
+                  <button type="button" class="secondary sdd-tab-btn" data-file="plan.md">plan.md</button>
+                  <button type="button" class="secondary sdd-tab-btn" data-file="tasks.md">tasks.md</button>
+                  <button type="button" id="sdd-save-btn">Save File</button>
+                </div>
+              </div>
+              <textarea id="sdd-editor-textarea" rows="10" style="width:100%;min-height:200px;padding:10px;border-radius:6px;border:1px solid var(--border);background:var(--card);color:var(--text);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.84rem;resize:vertical;box-sizing:border-box;"></textarea>
+            </div>
             <div id="chat-feed" class="chat-feed">
               <div class="msg">
                 <strong>Harness Ready</strong>
@@ -777,6 +792,77 @@ self.addEventListener('fetch', (event) => {
             outEl.textContent = 'Kill switch activated. Halted sessions: ' + data.halted_sessions;
           }});
 
+          var sddCache = null;
+          var sddActiveFile = 'spec.md';
+          var sddPanel = document.getElementById('sdd-editor-panel');
+          var sddTitle = document.getElementById('sdd-editor-title');
+          var sddMeta = document.getElementById('sdd-editor-meta');
+          var sddTextarea = document.getElementById('sdd-editor-textarea');
+
+          function renderSddFile() {{
+            if (!sddCache) {{
+              sddPanel.style.display = 'none';
+              return;
+            }}
+            sddPanel.style.display = 'block';
+            sddTitle.textContent = sddCache.feature + ' / ' + sddActiveFile;
+            sddMeta.textContent = sddCache.completed_tasks + '/' + sddCache.total_tasks + ' tasks';
+            var map = {{ 'spec.md': sddCache.spec_md, 'plan.md': sddCache.plan_md, 'tasks.md': sddCache.tasks_md }};
+            sddTextarea.value = map[sddActiveFile] || '';
+            document.querySelectorAll('.sdd-tab-btn').forEach(function(btn) {{
+              btn.style.borderColor = (btn.getAttribute('data-file') === sddActiveFile) ? 'var(--accent)' : 'var(--border)';
+            }});
+          }}
+
+          async function loadSddFeature(feature) {{
+            if (!feature) {{
+              sddCache = null;
+              renderSddFile();
+              return;
+            }}
+            var resp = await fetch('/api/studio/sdd/feature/' + encodeURIComponent(feature));
+            if (!resp.ok) return;
+            sddCache = await resp.json();
+            renderSddFile();
+          }}
+
+          document.querySelectorAll('.sdd-tab-btn').forEach(function(btn) {{
+            btn.addEventListener('click', function() {{
+              sddActiveFile = btn.getAttribute('data-file');
+              renderSddFile();
+            }});
+          }});
+
+          document.getElementById('sdd-feature-select').addEventListener('change', function(ev) {{
+            loadSddFeature(ev.target.value);
+          }});
+
+          document.getElementById('sdd-stage-select').addEventListener('change', function(ev) {{
+            var stage = ev.target.value;
+            if (stage === 'specify') sddActiveFile = 'spec.md';
+            else if (stage === 'plan') sddActiveFile = 'plan.md';
+            else if (stage === 'tasks') sddActiveFile = 'tasks.md';
+            if (sddCache) renderSddFile();
+          }});
+
+          document.getElementById('sdd-save-btn').addEventListener('click', async function() {{
+            if (!sddCache) return;
+            var resp = await fetch('/api/studio/sdd/feature/' + encodeURIComponent(sddCache.feature), {{
+              method: 'POST',
+              headers: {{ 'Content-Type': 'application/json' }},
+              body: JSON.stringify({{ file: sddActiveFile, content: sddTextarea.value }})
+            }});
+            var data = await resp.json();
+            if (!resp.ok) {{
+              appendMsg('msg-err', 'Spec Save Error', data.error || 'Failed to save file', []);
+              return;
+            }}
+            await loadSddFeature(sddCache.feature);
+            outEl.textContent = 'Saved ' + sddCache.feature + '/' + sddActiveFile;
+          }});
+
+          loadSddFeature(document.getElementById('sdd-feature-select').value);
+
           document.getElementById('sdd-init-btn').addEventListener('click', async function() {{
             var slug = document.getElementById('sdd-new-slug').value.trim();
             var desc = document.getElementById('sdd-new-desc').value.trim() || slug;
@@ -799,6 +885,8 @@ self.addEventListener('fetch', (event) => {
             opt.textContent = data.feature;
             sel.appendChild(opt);
             sel.value = data.feature;
+            sddActiveFile = 'spec.md';
+            await loadSddFeature(data.feature);
             document.getElementById('sdd-new-slug').value = '';
             document.getElementById('sdd-new-desc').value = '';
             outEl.textContent = 'Created spec ' + data.feature;
@@ -829,6 +917,10 @@ self.addEventListener('fetch', (event) => {
               return;
             }}
             input.value = '';
+            if (stage === 'specify') sddActiveFile = 'spec.md';
+            else if (stage === 'plan') sddActiveFile = 'plan.md';
+            else if (stage === 'tasks') sddActiveFile = 'tasks.md';
+            await loadSddFeature(feature);
             var chips = ['model:' + data.model, 'stage:' + data.stage, 'files:' + (data.updated_files || []).join(',')];
             appendMsg('msg-ai', 'SDD Output (' + data.feature + ' / ' + data.stage + ')', data.output, chips);
             outEl.textContent = 'SDD ' + data.stage + ' updated: ' + ((data.updated_files || []).join(', ') || 'none');
@@ -1120,6 +1212,55 @@ self.addEventListener('fetch', (event) => {
                 }
             )
         return JSONResponse({"constitution": ws.has_constitution(), "features": items})
+
+    @app.get("/api/studio/sdd/feature/{feature}")
+    async def studio_sdd_get_feature(feature: str) -> JSONResponse:
+        _cfg, root, _audit, _store = _ctx()
+        ws = SpecKitWorkspace(root)
+        try:
+            ctx = ws.load_feature_context(feature)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except FileNotFoundError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        return JSONResponse(
+            {
+                "feature": ctx.feature,
+                "spec_md": ctx.spec_md,
+                "plan_md": ctx.plan_md,
+                "tasks_md": ctx.tasks_md,
+                "completed_tasks": ctx.completed_count,
+                "total_tasks": ctx.total_count,
+            }
+        )
+
+    @app.post("/api/studio/sdd/feature/{feature}")
+    async def studio_sdd_save_feature(feature: str, request: Request) -> JSONResponse:
+        cfg, root, audit, _store = _ctx()
+        body = await request.json()
+        filename = str(body.get("file", "")).strip()
+        content = str(body.get("content", ""))
+        if filename not in ("spec.md", "plan.md", "tasks.md"):
+            return JSONResponse({"error": "Only spec.md, plan.md, or tasks.md may be edited."}, status_code=400)
+        ws = SpecKitWorkspace(root)
+        try:
+            fdir = ws.resolve_feature(feature)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        if not fdir.is_dir():
+            return JSONResponse({"error": f"Feature '{feature}' not found."}, status_code=404)
+        target = fdir / filename
+        target.write_text(content, encoding="utf-8")
+        audit.append(
+            event_type="sdd_file_saved",
+            actor="human:studio",
+            outcome="success",
+            repository=cfg.project.name,
+            policy_version=cfg.policy.version,
+            data_classification=cfg.project.data_classification.value,
+            details={"feature": feature, "file": filename},
+        )
+        return JSONResponse({"feature": feature, "file": filename, "saved": True})
 
     @app.post("/api/studio/sdd/init")
     async def studio_sdd_init(request: Request) -> JSONResponse:
@@ -1786,15 +1927,31 @@ git push -u origin main</code></pre>
         </div>
 
         <div class="card">
-          <h2>6. CLI Command Reference</h2>
+          <h2>6. Spec-Driven Development (SDD), Loops &amp; Workflow Graphs</h2>
+          <p>Harness supports GitHub Spec Kit compatible SDD, bounded agent loops, explicit multi-agent workflow graphs, and four-state fail-closed security gates (<code>pass</code>, <code>fail</code>, <code>error</code>, <code>skipped</code>; required checks accept only <code>pass</code>).</p>
+          <ul>
+            <li><strong>Coding Studio SDD</strong>: In <a href="/studio">Coding Studio</a>, select an existing feature under <strong>Spec Kit SDD</strong> to view and edit its <code>spec.md</code>, <code>plan.md</code>, or <code>tasks.md</code> directly, or create a new feature with <strong>New Spec Feature</strong>. Choose a stage (<code>specify</code>, <code>plan</code>, <code>tasks</code>, <code>implement</code>) and click <strong>Develop Spec (SDD)</strong> to generate artefacts through the governed Model Gateway.</li>
+            <li><strong>CLI SDD</strong>: <code>harness sdd status</code>, <code>harness sdd init-feature &lt;slug&gt; --description "..."</code>, and <code>harness sdd run --feature &lt;name&gt; --stage plan --task &lt;id&gt;</code>.</li>
+            <li><strong>Governed Agent Loops</strong>: <code>harness loop run --task &lt;id&gt; --goal "..." --feature &lt;name&gt;</code> runs bounded <code>code -&gt; gate -&gt; remediate -&gt; verify</code> iterations with kill-switch, budget, and stagnation halting.</li>
+            <li><strong>Explicit Workflow Graphs</strong>: <code>harness graph validate &lt;graph.json&gt;</code> and <code>harness graph run-audit-fix --task &lt;id&gt; --goal "..."</code> execute typed multi-agent graphs with per-node visit limits and fail-closed approval nodes.</li>
+            <li><strong>Verified Remediation</strong>: <code>harness review-fix --task &lt;id&gt; --apply</code> (and <strong>Audit &amp; Fix with Agent</strong> in Studio) sends failed findings with redacted code context back to the agent, applies workspace-contained patches, and independently re-audits.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h2>7. CLI Command Reference</h2>
           <table>
             <thead><tr><th>Command</th><th>Purpose</th></tr></thead>
             <tbody>
               <tr><td><code>harness init</code></td><td>Initialise <code>.harness/config.yaml</code>, SQLite state, audit chain, and local Git.</td></tr>
               <tr><td><code>harness task start &lt;title&gt;</code></td><td>Start a new governed task and session with a risk tier.</td></tr>
               <tr><td><code>harness model list</code> / <code>use &lt;name&gt;</code></td><td>List permitted models or switch the active model.</td></tr>
-              <tr><td><code>harness check</code></td><td>Run secret, SAST, dependency/licence, test, and diff gates.</td></tr>
-              <tr><td><code>harness approve &lt;task-id&gt;</code></td><td>Record a distinct second-person human approval.</td></tr>
+              <tr><td><code>harness check</code></td><td>Run four-state secret, SAST, injection, dependency/licence, test, and diff gates.</td></tr>
+              <tr><td><code>harness review-fix --task &lt;id&gt; --apply</code></td><td>Run post-coding audit, send findings to the agent, apply patches, and re-audit.</td></tr>
+              <tr><td><code>harness sdd status</code> / <code>init-feature</code> / <code>run</code></td><td>Inspect, scaffold, and execute Spec Kit SDD stages under governance.</td></tr>
+              <tr><td><code>harness loop run --task &lt;id&gt; --goal ...</code></td><td>Run a bounded, budget-checked, stagnation-safe coding and verification loop.</td></tr>
+              <tr><td><code>harness graph validate</code> / <code>run-audit-fix</code></td><td>Validate and execute explicit multi-agent workflow graphs.</td></tr>
+              <tr><td><code>harness approve &lt;task-id&gt;</code></td><td>Record a distinct diff-bound second-person human approval.</td></tr>
               <tr><td><code>harness commit -m ...</code></td><td>Create a signed commit with AI provenance trailers.</td></tr>
               <tr><td><code>harness pr --task &lt;id&gt;</code></td><td>Generate a Markdown pull request governance summary.</td></tr>
               <tr><td><code>harness audit verify</code> / <code>checkpoint</code></td><td>Verify hash-chain integrity or create a signed daily checkpoint.</td></tr>

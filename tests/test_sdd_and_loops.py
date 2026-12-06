@@ -215,6 +215,12 @@ def test_coding_studio_sdd_endpoints_and_ui(tmp_path: Path, monkeypatch) -> None
     studio_html = client.get("/studio").text
     assert "Spec Kit SDD" in studio_html
     assert "Develop Spec (SDD)" in studio_html
+    assert "sdd-editor-textarea" in studio_html
+    assert "Save File" in studio_html
+
+    manual_html = client.get("/manual").text
+    assert "Spec-Driven Development (SDD)" in manual_html
+    assert "harness sdd" in manual_html
 
     init_resp = client.post(
         "/api/studio/sdd/init",
@@ -223,6 +229,21 @@ def test_coding_studio_sdd_endpoints_and_ui(tmp_path: Path, monkeypatch) -> None
     assert init_resp.status_code == 201
     feature = init_resp.json()["feature"]
     assert feature == "001-rate-limiter"
+
+    get_resp = client.get(f"/api/studio/sdd/feature/{feature}")
+    assert get_resp.status_code == 200
+    assert "spec_md" in get_resp.json()
+
+    save_resp = client.post(
+        f"/api/studio/sdd/feature/{feature}",
+        json={"file": "spec.md", "content": "# Edited Spec\nUpdated body.\n"},
+    )
+    assert save_resp.status_code == 200
+    assert "Updated body." in (tmp_path / f"specs/{feature}/spec.md").read_text(encoding="utf-8")
+    assert (
+        client.post(f"/api/studio/sdd/feature/{feature}", json={"file": "../evil.py", "content": "x"}).status_code
+        == 400
+    )
 
     list_resp = client.get("/api/studio/sdd/features")
     assert list_resp.status_code == 200
