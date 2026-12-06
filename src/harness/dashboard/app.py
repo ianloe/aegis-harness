@@ -37,6 +37,7 @@ from harness.gateway import GatewayError, ModelGateway
 from harness.gitops import GateRunner, GitWorkflow, SecurityAuditLoop
 from harness.policy import PolicyEngine, PolicyOutcome
 from harness.sandbox import SandboxManager, scan_for_prompt_injection
+from harness.sdd import SpecKitRunner, SpecKitWorkspace
 from harness.telemetry import (
     AegisTelemetryExporter,
     HarnessEvent,
@@ -494,10 +495,16 @@ self.addEventListener('fetch', (event) => {
 
     @app.get("/studio", response_class=HTMLResponse)
     async def coding_studio() -> str:
-        cfg, _root, audit, store = _ctx()
+        cfg, root, audit, store = _ctx()
         tasks = store.list_tasks()
         verify = audit.verify()
         queue_counts = store.telemetry_queue_counts()
+        sdd_ws = SpecKitWorkspace(root)
+        sdd_features = sdd_ws.list_features()
+        sdd_opts = "".join(
+            f'<option value="{html.escape(f)}">{html.escape(f)}</option>'
+            for f in sdd_features
+        ) or '<option value="">(no specs yet)</option>'
 
         all_models: List[str] = []
         for prov in cfg.gateway.providers:
@@ -562,6 +569,29 @@ self.addEventListener('fetch', (event) => {
               </select>
             </div>
             <button type="button" id="create-task-btn" class="secondary">Create Task</button>
+            <hr style="border:0;border-top:1px solid var(--border);margin:14px 0;" />
+            <h3>Spec Kit SDD</h3>
+            <div class="form-row">
+              <label>Feature Spec</label>
+              <select id="sdd-feature-select">{sdd_opts}</select>
+            </div>
+            <div class="form-row">
+              <label>SDD Stage</label>
+              <select id="sdd-stage-select">
+                <option value="specify">specify (spec.md)</option>
+                <option value="plan" selected>plan (plan.md)</option>
+                <option value="tasks">tasks (tasks.md)</option>
+                <option value="implement">implement (code)</option>
+              </select>
+            </div>
+            <button type="button" id="sdd-run-btn" style="margin-bottom:10px;">Develop Spec (SDD)</button>
+            <div class="form-row">
+              <input type="text" id="sdd-new-slug" placeholder="New spec slug (e.g. auth-api)..." />
+            </div>
+            <div class="form-row">
+              <input type="text" id="sdd-new-desc" placeholder="Short feature description..." />
+            </div>
+            <button type="button" id="sdd-init-btn" class="secondary">New Spec Feature</button>
           </div>
 
           <div class="card">
@@ -745,6 +775,63 @@ self.addEventListener('fetch', (event) => {
             var resp = await fetch('/api/studio/killswitch', {{ method: 'POST' }});
             var data = await resp.json();
             outEl.textContent = 'Kill switch activated. Halted sessions: ' + data.halted_sessions;
+          }});
+
+          document.getElementById('sdd-init-btn').addEventListener('click', async function() {{
+            var slug = document.getElementById('sdd-new-slug').value.trim();
+            var desc = document.getElementById('sdd-new-desc').value.trim() || slug;
+            if (!slug) return;
+            outEl.textContent = 'Creating Spec Kit feature...';
+            var resp = await fetch('/api/studio/sdd/init', {{
+              method: 'POST',
+              headers: {{ 'Content-Type': 'application/json' }},
+              body: JSON.stringify({{ slug: slug, description: desc }})
+            }});
+            var data = await resp.json();
+            if (!resp.ok) {{
+              appendMsg('msg-err', 'SDD Init Error', data.error || 'Failed to create spec', []);
+              return;
+            }}
+            var sel = document.getElementById('sdd-feature-select');
+            if (sel.options.length === 1 && !sel.options[0].value) sel.innerHTML = '';
+            var opt = document.createElement('option');
+            opt.value = data.feature;
+            opt.textContent = data.feature;
+            sel.appendChild(opt);
+            sel.value = data.feature;
+            document.getElementById('sdd-new-slug').value = '';
+            document.getElementById('sdd-new-desc').value = '';
+            outEl.textContent = 'Created spec ' + data.feature;
+            appendMsg('msg-ai', 'Spec Kit Feature Created', 'Initialised specs/' + data.feature + '/ (spec.md, plan.md, tasks.md)', ['sdd:init']);
+          }});
+
+          document.getElementById('sdd-run-btn').addEventListener('click', async function() {{
+            var feature = document.getElementById('sdd-feature-select').value;
+            var stage = document.getElementById('sdd-stage-select').value;
+            var taskId = document.getElementById('task-select').value;
+            var model = document.getElementById('model-select').value;
+            var instructions = input.value.trim();
+            if (!feature) {{
+              appendMsg('msg-err', 'SDD Error', 'Create or select a Spec Kit feature first.', []);
+              return;
+            }}
+            statusEl.textContent = 'Running SDD ' + stage + '...';
+            appendMsg('msg-user', 'SDD ' + stage + ' (' + feature + ')', instructions || '(no extra instructions)', ['task:' + taskId, 'model:' + model]);
+            var resp = await fetch('/api/studio/sdd/run', {{
+              method: 'POST',
+              headers: {{ 'Content-Type': 'application/json' }},
+              body: JSON.stringify({{ feature: feature, stage: stage, task_id: taskId, instructions: instructions || null, model: model }})
+            }});
+            var data = await resp.json();
+            statusEl.textContent = 'Idle';
+            if (!resp.ok) {{
+              appendMsg('msg-err', 'SDD Stage Failed', data.error || 'SDD stage error', []);
+              return;
+            }}
+            input.value = '';
+            var chips = ['model:' + data.model, 'stage:' + data.stage, 'files:' + (data.updated_files || []).join(',')];
+            appendMsg('msg-ai', 'SDD Output (' + data.feature + ' / ' + data.stage + ')', data.output, chips);
+            outEl.textContent = 'SDD ' + data.stage + ' updated: ' + ((data.updated_files || []).join(', ') || 'none');
           }});
         }})();
         </script>
@@ -1017,6 +1104,114 @@ self.addEventListener('fetch', (event) => {
             )
         )
         return JSONResponse(summary)
+
+    @app.get("/api/studio/sdd/features")
+    async def studio_sdd_features() -> JSONResponse:
+        _cfg, root, _audit, _store = _ctx()
+        ws = SpecKitWorkspace(root)
+        items = []
+        for name in ws.list_features():
+            ctx = ws.load_feature_context(name)
+            items.append(
+                {
+                    "feature": name,
+                    "completed_tasks": ctx.completed_count,
+                    "total_tasks": ctx.total_count,
+                }
+            )
+        return JSONResponse({"constitution": ws.has_constitution(), "features": items})
+
+    @app.post("/api/studio/sdd/init")
+    async def studio_sdd_init(request: Request) -> JSONResponse:
+        cfg, root, audit, _store = _ctx()
+        body = await request.json()
+        slug = str(body.get("slug", "")).strip()
+        description = str(body.get("description", "")).strip() or slug
+        if not slug:
+            return JSONResponse({"error": "Feature slug cannot be empty."}, status_code=400)
+        ws = SpecKitWorkspace(root)
+        try:
+            fdir = ws.init_feature(slug, description)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        audit.append(
+            event_type="sdd_feature_created",
+            actor="human:studio",
+            outcome="success",
+            repository=cfg.project.name,
+            policy_version=cfg.policy.version,
+            data_classification=cfg.project.data_classification.value,
+            details={"feature": fdir.name},
+        )
+        return JSONResponse({"feature": fdir.name, "path": str(fdir.relative_to(root))}, status_code=201)
+
+    @app.post("/api/studio/sdd/run")
+    async def studio_sdd_run(request: Request, background_tasks: BackgroundTasks) -> JSONResponse:
+        cfg, root, audit, store = _ctx()
+        body = await request.json()
+        feature = str(body.get("feature", "")).strip()
+        stage = str(body.get("stage", "plan")).strip()
+        task_id = str(body.get("task_id", "studio-default")).strip() or "studio-default"
+        instructions = body.get("instructions")
+        model_override = str(body.get("model") or "").strip() or None
+
+        if stage not in ("specify", "plan", "tasks", "implement"):
+            return JSONResponse({"error": f"Invalid SDD stage '{stage}'."}, status_code=400)
+        if not feature:
+            return JSONResponse({"error": "Feature name is required."}, status_code=400)
+
+        if not store.get_task(task_id):
+            store.create_task(
+                task_id=task_id,
+                title="Studio SDD task",
+                risk_tier=cfg.policy.default_risk_tier.value,
+                branch=f"{cfg.git.branch_prefix}{task_id}",
+                requester="human:studio",
+                active_model=cfg.gateway.default_model,
+                now_iso=utc_now_iso(),
+            )
+        if store.is_halted(task_id):
+            return JSONResponse({"error": "Kill switch is active or task is halted."}, status_code=403)
+
+        gw = ModelGateway(
+            cfg,
+            audit,
+            store=store,
+            workspace_root=root,
+            http_client=gateway_http_client,
+            aegis_http_client=telemetry_http_client,
+        )
+        runner = SpecKitRunner(cfg, audit, store, root, gw)
+        try:
+            res = runner.run_stage(
+                feature=feature,
+                stage=stage,  # type: ignore[arg-type]
+                task_id=task_id,
+                instructions=str(instructions) if instructions else None,
+                model_override=model_override,
+            )
+        except (FileNotFoundError, ValueError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except GatewayError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=502)
+
+        exporter = AegisTelemetryExporter(cfg, store, http_client=telemetry_http_client)
+        exporter.emit(
+            HarnessEvent(
+                event_type=HarnessEventType.MODEL_CALL,
+                task_id=task_id,
+                actor="human:studio",
+                repository=cfg.project.name,
+                model=res.model,
+                policy_version=cfg.policy.version,
+                data_classification=cfg.project.data_classification.value,
+                outcome="success",
+                details={"sdd_feature": res.feature, "sdd_stage": res.stage, "updated_files": res.updated_files},
+            ),
+            flush_now=False,
+        )
+        background_tasks.add_task(exporter.flush)
+        return JSONResponse(res.model_dump())
 
     @app.get("/", response_class=HTMLResponse)
     async def dashboard_home(msg: Optional[str] = None, err: Optional[str] = None) -> str:

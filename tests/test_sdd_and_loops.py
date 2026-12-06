@@ -185,3 +185,53 @@ def test_cli_sdd_init_and_status(tmp_path: Path, monkeypatch) -> None:
     r2 = runner.invoke(cli_app, ["sdd", "status"])
     assert r2.exit_code == 0, r2.output
     assert "001-billing" in r2.output
+
+
+
+def test_coding_studio_sdd_endpoints_and_ui(tmp_path: Path, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+    from harness.dashboard import create_dashboard_app
+
+    monkeypatch.setenv("AGNES_API_KEY", "test-key")
+    cfg_path, _cfg, _ = init_workspace(root=tmp_path, project_name="studio-sdd", asset_code="AI-001")
+
+    def gw_handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "model": "agnes-coder",
+                "choices": [{"message": {"content": "# Plan\nStudio SDD plan.\n"}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 12},
+            },
+        )
+
+    app = create_dashboard_app(
+        cfg_path,
+        gateway_http_client=httpx.Client(transport=httpx.MockTransport(gw_handler)),
+        auth_enabled=False,
+    )
+    client = TestClient(app)
+
+    studio_html = client.get("/studio").text
+    assert "Spec Kit SDD" in studio_html
+    assert "Develop Spec (SDD)" in studio_html
+
+    init_resp = client.post(
+        "/api/studio/sdd/init",
+        json={"slug": "rate-limiter", "description": "Token bucket rate limiter"},
+    )
+    assert init_resp.status_code == 201
+    feature = init_resp.json()["feature"]
+    assert feature == "001-rate-limiter"
+
+    list_resp = client.get("/api/studio/sdd/features")
+    assert list_resp.status_code == 200
+    assert any(item["feature"] == "001-rate-limiter" for item in list_resp.json()["features"])
+
+    run_resp = client.post(
+        "/api/studio/sdd/run",
+        json={"feature": feature, "stage": "plan", "model": "agnes-coder"},
+    )
+    assert run_resp.status_code == 200
+    assert "specs/001-rate-limiter/plan.md" in run_resp.json()["updated_files"]
+    assert "Studio SDD plan." in (tmp_path / "specs/001-rate-limiter/plan.md").read_text(encoding="utf-8")
