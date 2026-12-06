@@ -827,7 +827,7 @@ self.addEventListener('fetch', (event) => {
           }}
 
           function renderMarkdown(md) {{
-            var lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
+            var lines = String(md || '').replace(/\\r\\n/g, '\\n').split('\\n');
             var htmlOut = [];
             var inCode = false;
             var codeBuf = [];
@@ -849,7 +849,7 @@ self.addEventListener('fetch', (event) => {
                   inCode = true;
                   codeBuf = [];
                 }} else {{
-                  htmlOut.push('<pre><code>' + escapeHtml(codeBuf.join('\n')) + '</code></pre>');
+                  htmlOut.push('<pre><code>' + escapeHtml(codeBuf.join('\\n')) + '</code></pre>');
                   inCode = false;
                 }}
                 continue;
@@ -912,9 +912,9 @@ self.addEventListener('fetch', (event) => {
             }}
             closeList();
             if (inCode) {{
-              htmlOut.push('<pre><code>' + escapeHtml(codeBuf.join('\n')) + '</code></pre>');
+              htmlOut.push('<pre><code>' + escapeHtml(codeBuf.join('\\n')) + '</code></pre>');
             }}
-            return htmlOut.join('\n') || '<p class="help">(empty file)</p>';
+            return htmlOut.join('\\n') || '<p class="help">(empty file)</p>';
           }}
 
           function syncSddMode() {{
