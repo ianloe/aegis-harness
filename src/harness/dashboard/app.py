@@ -589,7 +589,7 @@ self.addEventListener('fetch', (event) => {
               <input type="text" id="sdd-new-slug" placeholder="New spec slug (e.g. auth-api)..." />
             </div>
             <div class="form-row">
-              <input type="text" id="sdd-new-desc" placeholder="Short feature description..." />
+              <textarea id="sdd-new-desc" rows="4" placeholder="Feature description, goals, and constraints..." style="width:100%;min-height:92px;padding:8px;border-radius:6px;border:1px solid var(--border);background:var(--input-bg);color:var(--text);font-family:inherit;font-size:0.88rem;resize:vertical;box-sizing:border-box;"></textarea>
             </div>
             <button type="button" id="sdd-init-btn" class="secondary">New Spec Feature</button>
           </div>
