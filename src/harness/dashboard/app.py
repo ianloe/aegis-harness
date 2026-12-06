@@ -536,6 +536,15 @@ self.addEventListener('fetch', (event) => {
           .msg-ai {{ border-left: 3px solid var(--ok); }}
           .msg-err {{ border-left: 3px solid var(--bad); }}
           .msg pre {{ white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85rem; margin: 6px 0 0; }}
+          .md-view {{ font-size: 0.9rem; line-height: 1.55; margin-top: 6px; max-height: 360px; overflow-y: auto; padding: 10px 12px; border-radius: 6px; border: 1px solid var(--border); background: var(--card); }}
+          .md-view h1, .md-view h2, .md-view h3 {{ margin: 10px 0 6px; font-size: 1rem; }}
+          .md-view h1 {{ font-size: 1.12rem; border-bottom: 1px solid var(--border); padding-bottom: 4px; }}
+          .md-view p {{ margin: 6px 0; }}
+          .md-view ul, .md-view ol {{ margin: 6px 0 6px 20px; padding: 0; }}
+          .md-view pre {{ background: var(--input-bg); padding: 8px 10px; border-radius: 6px; overflow-x: auto; font-size: 0.82rem; }}
+          .md-view code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.84em; background: var(--input-bg); padding: 1px 4px; border-radius: 4px; }}
+          .md-view pre code {{ background: none; padding: 0; }}
+          .md-view blockquote {{ margin: 6px 0; padding-left: 10px; border-left: 3px solid var(--accent); color: var(--muted); }}
           .chips {{ display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }}
           .chip {{ font-size: 0.72rem; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }}
           textarea#prompt-input {{ width: 100%; min-height: 88px; padding: 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--input-bg); color: var(--text); font-family: inherit; font-size: 0.92rem; resize: vertical; }}
@@ -603,14 +612,16 @@ self.addEventListener('fetch', (event) => {
                   <strong id="sdd-editor-title">Spec Editor</strong>
                   <span class="help" id="sdd-editor-meta" style="margin-left:8px;"></span>
                 </div>
-                <div style="display:flex;gap:6px;align-items:center;">
+                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
                   <button type="button" class="secondary sdd-tab-btn" data-file="spec.md">spec.md</button>
                   <button type="button" class="secondary sdd-tab-btn" data-file="plan.md">plan.md</button>
                   <button type="button" class="secondary sdd-tab-btn" data-file="tasks.md">tasks.md</button>
-                  <button type="button" id="sdd-save-btn">Save File</button>
+                  <button type="button" class="secondary" id="sdd-mode-btn">Edit</button>
+                  <button type="button" id="sdd-save-btn" style="display:none;">Save File</button>
                 </div>
               </div>
-              <textarea id="sdd-editor-textarea" rows="10" style="width:100%;min-height:200px;padding:10px;border-radius:6px;border:1px solid var(--border);background:var(--card);color:var(--text);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.84rem;resize:vertical;box-sizing:border-box;"></textarea>
+              <div id="sdd-editor-preview" class="md-view"></div>
+              <textarea id="sdd-editor-textarea" rows="10" style="display:none;width:100%;min-height:220px;padding:10px;border-radius:6px;border:1px solid var(--border);background:var(--card);color:var(--text);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.84rem;resize:vertical;box-sizing:border-box;"></textarea>
             </div>
             <div id="chat-feed" class="chat-feed">
               <div class="msg">
@@ -794,10 +805,132 @@ self.addEventListener('fetch', (event) => {
 
           var sddCache = null;
           var sddActiveFile = 'spec.md';
+          var sddEditMode = false;
           var sddPanel = document.getElementById('sdd-editor-panel');
           var sddTitle = document.getElementById('sdd-editor-title');
           var sddMeta = document.getElementById('sdd-editor-meta');
+          var sddPreview = document.getElementById('sdd-editor-preview');
           var sddTextarea = document.getElementById('sdd-editor-textarea');
+          var sddModeBtn = document.getElementById('sdd-mode-btn');
+          var sddSaveBtn = document.getElementById('sdd-save-btn');
+
+          function escapeHtml(str) {{
+            return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+          }}
+
+          function inlineMd(text) {{
+            var s = escapeHtml(text);
+            s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+            s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+            s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+            return s;
+          }}
+
+          function renderMarkdown(md) {{
+            var lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
+            var htmlOut = [];
+            var inCode = false;
+            var codeBuf = [];
+            var inList = false;
+            var listTag = 'ul';
+
+            function closeList() {{
+              if (inList) {{
+                htmlOut.push('</' + listTag + '>');
+                inList = false;
+              }}
+            }}
+
+            for (var i = 0; i < lines.length; i++) {{
+              var ln = lines[i];
+              if (ln.trim().indexOf('```') === 0) {{
+                closeList();
+                if (!inCode) {{
+                  inCode = true;
+                  codeBuf = [];
+                }} else {{
+                  htmlOut.push('<pre><code>' + escapeHtml(codeBuf.join('\n')) + '</code></pre>');
+                  inCode = false;
+                }}
+                continue;
+              }}
+              if (inCode) {{
+                codeBuf.push(ln);
+                continue;
+              }}
+              if (!ln.trim()) {{
+                closeList();
+                continue;
+              }}
+              var hMatch = ln.match(/^(#{{1,3}})\s+(.*)$/);
+              if (hMatch) {{
+                closeList();
+                var lvl = hMatch[1].length;
+                htmlOut.push('<h' + lvl + '>' + inlineMd(hMatch[2]) + '</h' + lvl + '>');
+                continue;
+              }}
+              var chkMatch = ln.match(/^\s*-\s+\[([ xX])\]\s+(.*)$/);
+              if (chkMatch) {{
+                if (!inList || listTag !== 'ul') {{
+                  closeList();
+                  listTag = 'ul';
+                  htmlOut.push('<ul>');
+                  inList = true;
+                }}
+                var checked = chkMatch[1].toLowerCase() === 'x' ? 'checked ' : '';
+                htmlOut.push('<li style="list-style:none;"><input type="checkbox" disabled ' + checked + '/> ' + inlineMd(chkMatch[2]) + '</li>');
+                continue;
+              }}
+              var ulMatch = ln.match(/^\s*[-*]\s+(.*)$/);
+              if (ulMatch) {{
+                if (!inList || listTag !== 'ul') {{
+                  closeList();
+                  listTag = 'ul';
+                  htmlOut.push('<ul>');
+                  inList = true;
+                }}
+                htmlOut.push('<li>' + inlineMd(ulMatch[1]) + '</li>');
+                continue;
+              }}
+              var olMatch = ln.match(/^\s*\d+\.\s+(.*)$/);
+              if (olMatch) {{
+                if (!inList || listTag !== 'ol') {{
+                  closeList();
+                  listTag = 'ol';
+                  htmlOut.push('<ol>');
+                  inList = true;
+                }}
+                htmlOut.push('<li>' + inlineMd(olMatch[1]) + '</li>');
+                continue;
+              }}
+              closeList();
+              if (ln.trim().indexOf('> ') === 0) {{
+                htmlOut.push('<blockquote>' + inlineMd(ln.trim().slice(2)) + '</blockquote>');
+              }} else {{
+                htmlOut.push('<p>' + inlineMd(ln) + '</p>');
+              }}
+            }}
+            closeList();
+            if (inCode) {{
+              htmlOut.push('<pre><code>' + escapeHtml(codeBuf.join('\n')) + '</code></pre>');
+            }}
+            return htmlOut.join('\n') || '<p class="help">(empty file)</p>';
+          }}
+
+          function syncSddMode() {{
+            if (sddEditMode) {{
+              sddPreview.style.display = 'none';
+              sddTextarea.style.display = 'block';
+              sddSaveBtn.style.display = 'inline-block';
+              sddModeBtn.textContent = 'Preview';
+            }} else {{
+              sddPreview.innerHTML = renderMarkdown(sddTextarea.value);
+              sddPreview.style.display = 'block';
+              sddTextarea.style.display = 'none';
+              sddSaveBtn.style.display = 'none';
+              sddModeBtn.textContent = 'Edit';
+            }}
+          }}
 
           function renderSddFile() {{
             if (!sddCache) {{
@@ -809,10 +942,16 @@ self.addEventListener('fetch', (event) => {
             sddMeta.textContent = sddCache.completed_tasks + '/' + sddCache.total_tasks + ' tasks';
             var map = {{ 'spec.md': sddCache.spec_md, 'plan.md': sddCache.plan_md, 'tasks.md': sddCache.tasks_md }};
             sddTextarea.value = map[sddActiveFile] || '';
+            syncSddMode();
             document.querySelectorAll('.sdd-tab-btn').forEach(function(btn) {{
               btn.style.borderColor = (btn.getAttribute('data-file') === sddActiveFile) ? 'var(--accent)' : 'var(--border)';
             }});
           }}
+
+          sddModeBtn.addEventListener('click', function() {{
+            sddEditMode = !sddEditMode;
+            syncSddMode();
+          }});
 
           async function loadSddFeature(feature) {{
             if (!feature) {{
