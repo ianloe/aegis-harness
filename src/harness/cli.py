@@ -15,10 +15,12 @@ from harness.audit.store import StateStore
 from harness.config.loader import find_config_path, init_workspace, load_config
 from harness.config.schema import RiskTier
 from harness.dashboard import create_dashboard_app
-from harness.gateway import ModelGateway
+from harness.gateway import GatewayError, ModelGateway
 from harness.gitops import GateRunner, GitGovernanceError, GitWorkflow, SecurityAuditLoop
+from harness.loops import GovernedAgentLoop
 from harness.policy import PolicyEngine, PolicyOutcome
 from harness.sandbox import SandboxManager
+from harness.sdd import SpecKitRunner, SpecKitWorkspace
 from harness.telemetry import compute_metrics
 
 app = typer.Typer(
@@ -29,10 +31,14 @@ app = typer.Typer(
 task_app = typer.Typer(help="Manage governed coding tasks.")
 model_app = typer.Typer(help="Inspect and switch coding models.")
 audit_app = typer.Typer(help="Verify and checkpoint the tamper-evident audit log.")
+sdd_app = typer.Typer(help="Spec Kit compatible spec-driven development workflows.")
+loop_app = typer.Typer(help="Run governed agent coding and verification loops.")
 
 app.add_typer(task_app, name="task")
 app.add_typer(model_app, name="model")
 app.add_typer(audit_app, name="audit")
+app.add_typer(sdd_app, name="sdd")
+app.add_typer(loop_app, name="loop")
 
 console = Console()
 
@@ -456,6 +462,101 @@ def cmd_dashboard(
             console.print(f"Dashboard authentication enabled via ${cfg.dashboard.auth_token_env_var}.")
     console.print(f"Starting Aegis Harness Dashboard at http://{bind_host}:{bind_port}")
     uvicorn.run(create_dashboard_app(cfg_path), host=bind_host, port=bind_port)
+
+
+@sdd_app.command("status")
+def cmd_sdd_status(
+    feature: Optional[str] = typer.Option(None, "--feature", "-f", help="Optional feature directory under specs/."),
+) -> None:
+    """Inspect Spec Kit constitution and feature task completion status."""
+    _cfg, root, _audit, _store = _open_audit_and_store()
+    ws = SpecKitWorkspace(root)
+    console.print(f"Constitution: {'present' if ws.has_constitution() else 'missing'}")
+    features = [feature] if feature else ws.list_features()
+    if not features:
+        console.print("No specs found under specs/.")
+        return
+    for name in features:
+        ctx = ws.load_feature_context(name)
+        console.print(f"- {name}: {ctx.completed_count}/{ctx.total_count} tasks completed")
+
+
+@sdd_app.command("init-feature")
+def cmd_sdd_init_feature(
+    slug: str = typer.Argument(..., help="Short kebab-case feature slug."),
+    description: str = typer.Option(..., "--description", "-d", help="Feature description."),
+) -> None:
+    """Scaffold a new Spec Kit feature directory under specs/."""
+    cfg, root, audit, _store = _open_audit_and_store()
+    ws = SpecKitWorkspace(root)
+    fdir = ws.init_feature(slug, description)
+    audit.append(
+        event_type="sdd_feature_created",
+        actor="human:cli",
+        outcome="success",
+        repository=cfg.project.name,
+        policy_version=cfg.policy.version,
+        details={"feature": fdir.name},
+    )
+    console.print(f"[green]Created Spec Kit feature[/green] at {fdir}")
+
+
+@sdd_app.command("run")
+def cmd_sdd_run(
+    feature: str = typer.Option(..., "--feature", "-f", help="Feature directory under specs/."),
+    stage: str = typer.Option("plan", "--stage", "-s", help="Stage: specify, plan, tasks, or implement."),
+    task_id: str = typer.Option("no-task", "--task", "-t", help="Task ID for audit and budget tracking."),
+    instructions: Optional[str] = typer.Option(None, "--instructions", "-i", help="Optional stage instructions."),
+    model: Optional[str] = typer.Option(None, "--model", "-m", help="Optional model override."),
+) -> None:
+    """Run a Spec Kit SDD stage under gateway, budget, and audit governance."""
+    if stage not in ("specify", "plan", "tasks", "implement"):
+        console.print(f"[red]Invalid SDD stage '{stage}'.[/red]")
+        raise typer.Exit(code=1)
+    cfg, root, audit, store = _open_audit_and_store()
+    gw = ModelGateway(cfg, audit, store=store, workspace_root=root)
+    runner = SpecKitRunner(cfg, audit, store, root, gw)
+    try:
+        res = runner.run_stage(
+            feature=feature,
+            stage=stage,  # type: ignore[arg-type]
+            task_id=task_id,
+            instructions=instructions,
+            model_override=model,
+        )
+    except (GatewayError, FileNotFoundError, ValueError) as exc:
+        console.print(f"[red]SDD stage failed:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[green]SDD {res.stage} completed[/green] ({res.model}); updated: {', '.join(res.updated_files) or 'none'}")
+
+
+@loop_app.command("run")
+def cmd_loop_run(
+    task_id: str = typer.Option(..., "--task", "-t", help="Task ID for audit and budget tracking."),
+    goal: str = typer.Option(..., "--goal", "-g", help="Coding goal for the governed loop."),
+    feature: Optional[str] = typer.Option(None, "--feature", "-f", help="Optional Spec Kit feature context."),
+    max_iterations: int = typer.Option(5, "--max-iterations", min=1, max=20, help="Maximum loop iterations."),
+    run_pytest: bool = typer.Option(False, "--run-tests/--skip-tests", help="Run pytest unit tests."),
+    model: Optional[str] = typer.Option(None, "--model", "-m", help="Optional model override."),
+) -> None:
+    """Run a governed iterative coding, security-audit, and verification loop."""
+    cfg, root, audit, store = _open_audit_and_store()
+    task = store.get_task(task_id)
+    tier = RiskTier(task["risk_tier"]) if task else cfg.policy.default_risk_tier
+    gw = ModelGateway(cfg, audit, store=store, workspace_root=root)
+    loop = GovernedAgentLoop(cfg, audit, store, root, gw)
+    res = loop.run(
+        task_id=task_id,
+        goal=goal,
+        feature=feature,
+        max_iterations=max_iterations,
+        run_pytest=run_pytest,
+        risk_tier=tier,
+        model_override=model,
+    )
+    console.print(f"Loop {res.loop_id}: status={res.status}, iterations={res.iterations_used}, passed={res.passed}")
+    if not res.passed:
+        raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":

@@ -87,6 +87,19 @@ CREATE TABLE IF NOT EXISTS revoked_tokens (
     token_id TEXT PRIMARY KEY,
     revoked_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS loop_runs (
+    loop_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    goal TEXT NOT NULL,
+    status TEXT NOT NULL,
+    iteration INTEGER NOT NULL DEFAULT 0,
+    max_iterations INTEGER NOT NULL,
+    last_diff_hash TEXT,
+    reason TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -400,3 +413,46 @@ class StateStore:
                 "SELECT status, COUNT(*) AS cnt FROM telemetry_queue GROUP BY status"
             ).fetchall()
             return {r["status"]: int(r["cnt"]) for r in rows}
+
+    def create_loop_run(
+        self,
+        *,
+        loop_id: str,
+        task_id: str,
+        goal: str,
+        max_iterations: int,
+        now_iso: str,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO loop_runs (loop_id, task_id, goal, status, iteration, max_iterations, created_at, updated_at)
+                VALUES (?, ?, ?, 'running', 0, ?, ?, ?)
+                """,
+                (loop_id, task_id, goal, max_iterations, now_iso, now_iso),
+            )
+
+    def update_loop_run(
+        self,
+        *,
+        loop_id: str,
+        status: str,
+        iteration: int,
+        last_diff_hash: Optional[str],
+        reason: Optional[str],
+        now_iso: str,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE loop_runs
+                SET status = ?, iteration = ?, last_diff_hash = ?, reason = ?, updated_at = ?
+                WHERE loop_id = ?
+                """,
+                (status, iteration, last_diff_hash, reason, now_iso, loop_id),
+            )
+
+    def get_loop_run(self, loop_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM loop_runs WHERE loop_id = ?", (loop_id,)).fetchone()
+            return dict(row) if row else None
