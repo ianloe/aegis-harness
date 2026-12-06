@@ -821,8 +821,8 @@ self.addEventListener('fetch', (event) => {
           function inlineMd(text) {{
             var s = escapeHtml(text);
             s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
-            s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-            s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+            s = s.replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>');
+            s = s.replace(/\\*([^*]+)\\*/g, '<em>$1</em>');
             return s;
           }}
 
@@ -862,14 +862,14 @@ self.addEventListener('fetch', (event) => {
                 closeList();
                 continue;
               }}
-              var hMatch = ln.match(/^(#{{1,3}})\s+(.*)$/);
+              var hMatch = ln.match(/^(#{{1,3}})\\s+(.*)$/);
               if (hMatch) {{
                 closeList();
                 var lvl = hMatch[1].length;
                 htmlOut.push('<h' + lvl + '>' + inlineMd(hMatch[2]) + '</h' + lvl + '>');
                 continue;
               }}
-              var chkMatch = ln.match(/^\s*-\s+\[([ xX])\]\s+(.*)$/);
+              var chkMatch = ln.match(/^\\s*-\\s+\\[([ xX])\\]\\s+(.*)$/);
               if (chkMatch) {{
                 if (!inList || listTag !== 'ul') {{
                   closeList();
@@ -881,7 +881,7 @@ self.addEventListener('fetch', (event) => {
                 htmlOut.push('<li style="list-style:none;"><input type="checkbox" disabled ' + checked + '/> ' + inlineMd(chkMatch[2]) + '</li>');
                 continue;
               }}
-              var ulMatch = ln.match(/^\s*[-*]\s+(.*)$/);
+              var ulMatch = ln.match(/^\\s*[-*]\\s+(.*)$/);
               if (ulMatch) {{
                 if (!inList || listTag !== 'ul') {{
                   closeList();
@@ -892,7 +892,7 @@ self.addEventListener('fetch', (event) => {
                 htmlOut.push('<li>' + inlineMd(ulMatch[1]) + '</li>');
                 continue;
               }}
-              var olMatch = ln.match(/^\s*\d+\.\s+(.*)$/);
+              var olMatch = ln.match(/^\\s*\\d+\\.\\s+(.*)$/);
               if (olMatch) {{
                 if (!inList || listTag !== 'ol') {{
                   closeList();
