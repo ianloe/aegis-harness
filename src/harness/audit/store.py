@@ -100,6 +100,18 @@ CREATE TABLE IF NOT EXISTS loop_runs (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS graph_runs (
+    run_id TEXT PRIMARY KEY,
+    graph_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    current_node TEXT NOT NULL,
+    steps_executed INTEGER NOT NULL DEFAULT 0,
+    reason TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -455,4 +467,47 @@ class StateStore:
     def get_loop_run(self, loop_id: str) -> Optional[Dict[str, Any]]:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM loop_runs WHERE loop_id = ?", (loop_id,)).fetchone()
+            return dict(row) if row else None
+
+    def create_graph_run(
+        self,
+        *,
+        run_id: str,
+        graph_id: str,
+        task_id: str,
+        current_node: str,
+        now_iso: str,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO graph_runs (run_id, graph_id, task_id, status, current_node, steps_executed, created_at, updated_at)
+                VALUES (?, ?, ?, 'running', ?, 0, ?, ?)
+                """,
+                (run_id, graph_id, task_id, current_node, now_iso, now_iso),
+            )
+
+    def update_graph_run(
+        self,
+        *,
+        run_id: str,
+        status: str,
+        current_node: str,
+        steps_executed: int,
+        reason: Optional[str],
+        now_iso: str,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE graph_runs
+                SET status = ?, current_node = ?, steps_executed = ?, reason = ?, updated_at = ?
+                WHERE run_id = ?
+                """,
+                (status, current_node, steps_executed, reason, now_iso, run_id),
+            )
+
+    def get_graph_run(self, run_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM graph_runs WHERE run_id = ?", (run_id,)).fetchone()
             return dict(row) if row else None

@@ -17,6 +17,7 @@ from harness.config.schema import RiskTier
 from harness.dashboard import create_dashboard_app
 from harness.gateway import GatewayError, ModelGateway
 from harness.gitops import GateRunner, GitGovernanceError, GitWorkflow, SecurityAuditLoop
+from harness.graphs import GraphExecutor, WorkflowGraph, build_code_audit_fix_graph
 from harness.loops import GovernedAgentLoop
 from harness.policy import PolicyEngine, PolicyOutcome
 from harness.sandbox import SandboxManager
@@ -33,12 +34,14 @@ model_app = typer.Typer(help="Inspect and switch coding models.")
 audit_app = typer.Typer(help="Verify and checkpoint the tamper-evident audit log.")
 sdd_app = typer.Typer(help="Spec Kit compatible spec-driven development workflows.")
 loop_app = typer.Typer(help="Run governed agent coding and verification loops.")
+graph_app = typer.Typer(help="Validate and run governed multi-agent workflow graphs.")
 
 app.add_typer(task_app, name="task")
 app.add_typer(model_app, name="model")
 app.add_typer(audit_app, name="audit")
 app.add_typer(sdd_app, name="sdd")
 app.add_typer(loop_app, name="loop")
+app.add_typer(graph_app, name="graph")
 
 console = Console()
 
@@ -555,6 +558,44 @@ def cmd_loop_run(
         model_override=model,
     )
     console.print(f"Loop {res.loop_id}: status={res.status}, iterations={res.iterations_used}, passed={res.passed}")
+    if not res.passed:
+        raise typer.Exit(code=1)
+
+
+@graph_app.command("validate")
+def cmd_graph_validate(
+    graph_file: Path = typer.Argument(..., help="Path to a WorkflowGraph JSON file."),
+) -> None:
+    """Validate an explicit WorkflowGraph JSON definition."""
+    import json
+
+    raw = json.loads(graph_file.read_text(encoding="utf-8"))
+    graph = WorkflowGraph.model_validate(raw)
+    errors = graph.validate_graph()
+    if errors:
+        for err in errors:
+            console.print(f"[red]Invalid graph:[/red] {err}")
+        raise typer.Exit(code=1)
+    console.print(f"[green]Graph '{graph.graph_id}' is valid[/green] ({len(graph.nodes)} nodes, {len(graph.edges)} edges).")
+
+
+@graph_app.command("run-audit-fix")
+def cmd_graph_run_audit_fix(
+    task_id: str = typer.Option(..., "--task", "-t", help="Task ID for audit and budget tracking."),
+    goal: str = typer.Option(..., "--goal", "-g", help="Coding goal for the multi-agent graph."),
+    require_approval: bool = typer.Option(False, "--require-approval", help="Require human approval node before completion."),
+    run_pytest: bool = typer.Option(False, "--run-tests/--skip-tests", help="Run pytest unit tests at gate nodes."),
+    model: Optional[str] = typer.Option(None, "--model", "-m", help="Optional model override."),
+) -> None:
+    """Execute the built-in coder -> gate -> audit_fix -> gate -> end workflow graph."""
+    cfg, root, audit, store = _open_audit_and_store()
+    task = store.get_task(task_id)
+    tier = RiskTier(task["risk_tier"]) if task else cfg.policy.default_risk_tier
+    gw = ModelGateway(cfg, audit, store=store, workspace_root=root)
+    graph = build_code_audit_fix_graph(require_approval=require_approval, run_pytest=run_pytest)
+    executor = GraphExecutor(cfg, audit, store, root, gw)
+    res = executor.run(graph, task_id=task_id, goal=goal, risk_tier=tier, model_override=model)
+    console.print(f"Graph {res.run_id}: status={res.status}, steps={res.steps_executed}, passed={res.passed}")
     if not res.passed:
         raise typer.Exit(code=1)
 
