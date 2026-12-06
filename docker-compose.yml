@@ -2,6 +2,7 @@ services:
   harness-dashboard:
     build: .
     environment:
+      - PYTHONPATH=/workspace/src
       - AEGIS_TELEMETRY_TOKEN=${AEGIS_TELEMETRY_TOKEN:-}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
