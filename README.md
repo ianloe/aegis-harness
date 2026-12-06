@@ -54,6 +54,12 @@
 - **Docker Compose Deployment** (`Dockerfile`, `docker-compose.yml`): Packages the Harness dashboard and configuration UI for team deployment, connecting directly to Aegis (`https://aegisx.ianloehome.net`).
 - **End-to-End Demo** (`scripts/demo.py`): Demonstrates model switching (Agnes AI), outbound secret redaction, secret gate blocking, two-person high-risk approval, mock Aegis OTLP telemetry, and audit chain verification.
 
+### v0.2: Spec-Driven Development, Governed Loops & Explicit Workflow Graphs
+- **Spec Kit Compatible SDD** (`src/harness/sdd/`, `harness sdd`): Discovers `.specify/memory/constitution.md`, scaffolds numbered feature specs under `specs/<NNN>-<slug>/`, parses `tasks.md` checklists, and executes `specify`, `plan`, `tasks`, and `implement` stages through `ModelGateway` with redaction, budget limits, kill-switch checks, and `AuditChain` logging.
+- **Governed Agent Loops** (`src/harness/loops/`, `harness loop run`): Runs bounded `code -> gate -> remediate -> verify` loops with persisted `StateStore` loop tracking, per-iteration kill-switch and USD budget checks, workspace-hash and findings stagnation detection, and independent `GateRunner` verification.
+- **Explicit Multi-Agent Workflow Graphs** (`src/harness/graphs/`, `harness graph`): Defines typed graph nodes (`agent`, `gate`, `approval`, `audit_fix`, `end`), conditional edges, `max_steps`, and per-node `max_visits`, including `build_code_audit_fix_graph()` with fail-closed `approval` nodes.
+- **Four-State Fail-Closed Gates & Verified Remediation** (`src/harness/gitops/gates.py`, `src/harness/gitops/audit_loop.py`): Gate checks report `pass`, `fail`, `error`, or `skipped` (required checks accept only `pass`), `gitleaks` and `semgrep` run on changed paths when installed, `diff_hash`-bound approvals prevent post-approval tampering, and `harness review-fix --apply` applies safe workspace-contained patches before re-auditing.
+
 ## Quick Start
 
 For a full beginner's walkthrough, see [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
@@ -66,6 +72,10 @@ harness init --name my-project --asset-code AI-004
 harness task start "Add feature" --risk medium
 harness model list
 harness check
+harness review-fix --task <task-id> --apply
+harness sdd status
+harness loop run --task <task-id> --goal "Implement safe feature"
+harness graph run-audit-fix --task <task-id> --goal "Implement and verify feature"
 harness audit verify
 ```
 

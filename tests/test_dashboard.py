@@ -224,7 +224,8 @@ def test_coding_studio_enforces_security_redaction_and_telemetry(tmp_path: Path,
     assert len(mock_state.pydantic_spans) >= 2
 
     # 4. Run security gates from studio
-    chk_resp = client.post("/api/studio/check", json={"task_id": task_id})
+    (tmp_path / "test_studio_ok.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    chk_resp = client.post("/api/studio/check", json={"task_id": task_id, "run_pytest": True})
     assert chk_resp.status_code == 200
     assert chk_resp.json()["passed"] is True
 

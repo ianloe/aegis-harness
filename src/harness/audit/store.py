@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS approvals (
     risk_tier TEXT NOT NULL,
     decision TEXT NOT NULL,
     notes TEXT,
+    diff_hash TEXT,
     created_at TEXT NOT NULL
 );
 
@@ -68,6 +69,49 @@ CREATE TABLE IF NOT EXISTS kill_switches (
     active INTEGER NOT NULL DEFAULT 1,
     halted_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS login_attempts (
+    ip TEXT PRIMARY KEY,
+    attempts_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS active_processes (
+    session_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    pid INTEGER,
+    container_name TEXT,
+    started_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS revoked_tokens (
+    token_id TEXT PRIMARY KEY,
+    revoked_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS loop_runs (
+    loop_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    goal TEXT NOT NULL,
+    status TEXT NOT NULL,
+    iteration INTEGER NOT NULL DEFAULT 0,
+    max_iterations INTEGER NOT NULL,
+    last_diff_hash TEXT,
+    reason TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS graph_runs (
+    run_id TEXT PRIMARY KEY,
+    graph_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    current_node TEXT NOT NULL,
+    steps_executed INTEGER NOT NULL DEFAULT 0,
+    reason TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -87,9 +131,12 @@ class StateStore:
     def _init_schema(self) -> None:
         with self._connect() as conn:
             conn.executescript(SCHEMA_SQL)
-            cols = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
-            if "task_spend_usd" not in cols:
+            task_cols = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+            if "task_spend_usd" not in task_cols:
                 conn.execute("ALTER TABLE tasks ADD COLUMN task_spend_usd REAL NOT NULL DEFAULT 0.0")
+            app_cols = {r["name"] for r in conn.execute("PRAGMA table_info(approvals)").fetchall()}
+            if "diff_hash" not in app_cols:
+                conn.execute("ALTER TABLE approvals ADD COLUMN diff_hash TEXT")
 
     def create_task(
         self,
@@ -234,15 +281,81 @@ class StateStore:
         decision: str,
         notes: Optional[str],
         now_iso: str,
+        diff_hash: Optional[str] = None,
     ) -> None:
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO approvals (task_id, requester, approver, risk_tier, decision, notes, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO approvals (task_id, requester, approver, risk_tier, decision, notes, diff_hash, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (task_id, requester, approver, risk_tier, decision, notes, now_iso),
+                (task_id, requester, approver, risk_tier, decision, notes, diff_hash, now_iso),
             )
+
+    def register_process(
+        self,
+        *,
+        session_id: str,
+        task_id: str,
+        pid: Optional[int],
+        container_name: Optional[str],
+        started_at: str,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO active_processes (session_id, task_id, pid, container_name, started_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (session_id, task_id, pid, container_name, started_at),
+            )
+
+    def unregister_process(self, session_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM active_processes WHERE session_id = ?", (session_id,))
+
+    def list_active_processes(self) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM active_processes").fetchall()
+            return [dict(r) for r in rows]
+
+    def revoke_token(self, token_id: str, now_iso: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO revoked_tokens (token_id, revoked_at) VALUES (?, ?)",
+                (token_id, now_iso),
+            )
+
+    def is_token_revoked(self, token_id: str) -> bool:
+        with self._connect() as conn:
+            row = conn.execute("SELECT 1 FROM revoked_tokens WHERE token_id = ?", (token_id,)).fetchone()
+            return row is not None
+
+    def get_failed_logins(self, ip: str, now_ts: float, window_seconds: float = 60.0) -> List[float]:
+        import json
+
+        with self._connect() as conn:
+            row = conn.execute("SELECT attempts_json FROM login_attempts WHERE ip = ?", (ip,)).fetchone()
+            if not row:
+                return []
+            attempts = [float(t) for t in json.loads(row["attempts_json"]) if now_ts - float(t) < window_seconds]
+            return attempts
+
+    def record_failed_login(self, ip: str, now_ts: float, window_seconds: float = 60.0) -> List[float]:
+        import json
+
+        attempts = self.get_failed_logins(ip, now_ts, window_seconds)
+        attempts.append(now_ts)
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO login_attempts (ip, attempts_json) VALUES (?, ?)",
+                (ip, json.dumps(attempts)),
+            )
+        return attempts
+
+    def clear_failed_logins(self, ip: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM login_attempts WHERE ip = ?", (ip,))
 
     def list_approvals(self, task_id: str) -> List[Dict[str, Any]]:
         with self._connect() as conn:
@@ -312,3 +425,89 @@ class StateStore:
                 "SELECT status, COUNT(*) AS cnt FROM telemetry_queue GROUP BY status"
             ).fetchall()
             return {r["status"]: int(r["cnt"]) for r in rows}
+
+    def create_loop_run(
+        self,
+        *,
+        loop_id: str,
+        task_id: str,
+        goal: str,
+        max_iterations: int,
+        now_iso: str,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO loop_runs (loop_id, task_id, goal, status, iteration, max_iterations, created_at, updated_at)
+                VALUES (?, ?, ?, 'running', 0, ?, ?, ?)
+                """,
+                (loop_id, task_id, goal, max_iterations, now_iso, now_iso),
+            )
+
+    def update_loop_run(
+        self,
+        *,
+        loop_id: str,
+        status: str,
+        iteration: int,
+        last_diff_hash: Optional[str],
+        reason: Optional[str],
+        now_iso: str,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE loop_runs
+                SET status = ?, iteration = ?, last_diff_hash = ?, reason = ?, updated_at = ?
+                WHERE loop_id = ?
+                """,
+                (status, iteration, last_diff_hash, reason, now_iso, loop_id),
+            )
+
+    def get_loop_run(self, loop_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM loop_runs WHERE loop_id = ?", (loop_id,)).fetchone()
+            return dict(row) if row else None
+
+    def create_graph_run(
+        self,
+        *,
+        run_id: str,
+        graph_id: str,
+        task_id: str,
+        current_node: str,
+        now_iso: str,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO graph_runs (run_id, graph_id, task_id, status, current_node, steps_executed, created_at, updated_at)
+                VALUES (?, ?, ?, 'running', ?, 0, ?, ?)
+                """,
+                (run_id, graph_id, task_id, current_node, now_iso, now_iso),
+            )
+
+    def update_graph_run(
+        self,
+        *,
+        run_id: str,
+        status: str,
+        current_node: str,
+        steps_executed: int,
+        reason: Optional[str],
+        now_iso: str,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE graph_runs
+                SET status = ?, current_node = ?, steps_executed = ?, reason = ?, updated_at = ?
+                WHERE run_id = ?
+                """,
+                (status, current_node, steps_executed, reason, now_iso, run_id),
+            )
+
+    def get_graph_run(self, run_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM graph_runs WHERE run_id = ?", (run_id,)).fetchone()
+            return dict(row) if row else None

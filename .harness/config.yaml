@@ -1,0 +1,174 @@
+project:
+  name: aegis-harness
+  asset_code: HARNESS-001
+  data_classification: internal
+  local_git_only: true
+  repository_url: null
+aegis:
+  endpoint: https://aegisx.ianloehome.net
+  token_env_var: AEGIS_TELEMETRY_TOKEN
+  timeout_seconds: 10.0
+  batch_size: 25
+  max_retries: 5
+  poll_gate_before_call: true
+gateway:
+  default_model: agnes-coder
+  allowed_models:
+  - claude-4-sonnet
+  - gpt-5
+  - gemini-4-hydrogen
+  - agnes-coder
+  - qwen3-coder:14b
+  restricted_allowed_models:
+  - qwen3-coder:14b
+  cost_ceiling_usd_per_task: 5.0
+  redact_secrets: true
+  redact_pii: true
+  store_prompt_bodies: false
+  providers:
+  - name: anthropic
+    kind: anthropic
+    base_url: null
+    api_key_env_var: ANTHROPIC_API_KEY
+    models:
+    - claude-4-sonnet
+    is_local: false
+  - name: openai
+    kind: openai
+    base_url: null
+    api_key_env_var: OPENAI_API_KEY
+    models:
+    - gpt-5
+    is_local: false
+  - name: gemini
+    kind: gemini
+    base_url: null
+    api_key_env_var: GEMINI_API_KEY
+    models:
+    - gemini-4-hydrogen
+    is_local: false
+  - name: agnes
+    kind: openai_compatible
+    base_url: https://api.agnes.ai/v1
+    api_key_env_var: AGNES_API_KEY
+    models:
+    - agnes-coder
+    is_local: false
+  - name: ollama
+    kind: openai_compatible
+    base_url: http://localhost:11434/v1
+    api_key_env_var: null
+    models:
+    - qwen3-coder:14b
+    is_local: true
+  routing_rules:
+  - task_type: plan
+    min_classification: public
+    primary_model: claude-4-sonnet
+    fallback_models:
+    - gemini-4-hydrogen
+    - qwen3-coder:14b
+    max_cost_usd: 1.0
+  - task_type: generate
+    min_classification: public
+    primary_model: claude-4-sonnet
+    fallback_models:
+    - gpt-5
+    - qwen3-coder:14b
+    max_cost_usd: 2.0
+  - task_type: review
+    min_classification: public
+    primary_model: gemini-4-hydrogen
+    fallback_models:
+    - claude-4-sonnet
+    - qwen3-coder:14b
+    max_cost_usd: 1.0
+policy:
+  version: 1.0.0
+  default_risk_tier: medium
+  risk_tiers:
+    low:
+      required_approvals: 0
+      require_distinct_approver: false
+      max_diff_lines: 250
+      required_checks:
+      - secrets
+      - sast
+      - tests
+      - diff
+      require_governance_office: false
+    medium:
+      required_approvals: 1
+      require_distinct_approver: true
+      max_diff_lines: 600
+      required_checks:
+      - secrets
+      - sast
+      - deps
+      - tests
+      - diff
+      require_governance_office: false
+    high:
+      required_approvals: 2
+      require_distinct_approver: true
+      max_diff_lines: 1000
+      required_checks:
+      - secrets
+      - sast
+      - deps
+      - tests
+      - diff
+      require_governance_office: true
+  restricted_paths:
+  - .github/workflows/**
+  - .gitlab-ci.yml
+  - infra/**
+  - terraform/**
+  - .env*
+  - '*.pem'
+  - '*.key'
+  - .harness/config.yaml
+  allowed_tools:
+  - read_file
+  - write_file
+  - search
+  - pytest
+  - ruff
+  - git
+  allowed_commands:
+  - pytest
+  - ruff
+  - mypy
+  - git status
+  - git diff
+  - python -m pytest
+  require_signed_commits: true
+git:
+  base_branch: main
+  branch_prefix: agent/
+  commit_signing: ssh
+  min_test_coverage_pct: 80.0
+  allowed_licences:
+  - MIT
+  - Apache-2.0
+  - BSD-2-Clause
+  - BSD-3-Clause
+  - ISC
+  - PSF-2.0
+sandbox:
+  mode: worktree
+  network_enabled: false
+  cpu_limit: 2.0
+  memory_limit_mb: 2048
+  timeout_seconds: 300
+audit:
+  log_path: .harness/audit.jsonl
+  state_db_path: .harness/state.db
+  checkpoint_dir: .harness/checkpoints
+  signing_key_env_var: HARNESS_AUDIT_SIGNING_KEY
+dashboard:
+  host: 127.0.0.1
+  port: 8787
+  auth_enabled: true
+  auth_token_env_var: HARNESS_DASHBOARD_TOKEN
+  session_ttl_minutes: 480

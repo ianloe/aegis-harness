@@ -23,6 +23,8 @@ SECRET_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
     ("github_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
     ("aegis_token", re.compile(r"\baegis_[0-9a-fA-F]{16,}\b")),
     ("api_key", re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}\b")),
+    ("url_credentials", re.compile(r"https?://[^\s:/@]+:[^\s/@]+@[^\s/]+")),
+    ("bearer_token", re.compile(r"(?i)\bAuthorization\s*:\s*Bearer\s+[A-Za-z0-9._\-]{12,}")),
     (
         "secret_assignment",
         re.compile(

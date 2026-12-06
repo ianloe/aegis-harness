@@ -34,7 +34,7 @@ from harness.config.schema import (
     TaskType,
 )
 from harness.gateway import GatewayError, ModelGateway
-from harness.gitops import GateRunner, SecurityAuditLoop
+from harness.gitops import GateRunner, GitWorkflow, SecurityAuditLoop
 from harness.policy import PolicyEngine, PolicyOutcome
 from harness.sandbox import SandboxManager, scan_for_prompt_injection
 from harness.telemetry import (
@@ -243,6 +243,10 @@ def _update_dotenv(env_path: Path, updates: Dict[str, str]) -> None:
     os.chmod(env_path, 0o600)
 
 
+def _csrf_token_for_session(session_cookie: str, secret: str) -> str:
+    return hmac.new(secret.encode("utf-8"), session_cookie.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
 def create_dashboard_app(
     config_path: Path,
     *,
@@ -262,8 +266,6 @@ def create_dashboard_app(
         audit = AuditChain(root / cfg.audit.log_path, root / cfg.audit.checkpoint_dir)
         store = StateStore(root / cfg.audit.state_db_path)
         return cfg, root, audit, store
-
-    failed_logins: Dict[str, List[float]] = defaultdict(list)
 
     @app.middleware("http")
     async def security_and_auth_middleware(request: Request, call_next):
@@ -336,11 +338,10 @@ def create_dashboard_app(
 
     @app.post("/login")
     async def login_submit(request: Request, token: str = Form(...)):
-        cfg, root, audit, _store = _ctx()
+        cfg, root, audit, store = _ctx()
         client_ip = request.client.host if request.client else "unknown"
         now_ts = time.time()
-        recent_failures = [ts for ts in failed_logins[client_ip] if now_ts - ts < 60.0]
-        failed_logins[client_ip] = recent_failures
+        recent_failures = store.get_failed_logins(client_ip, now_ts)
         if len(recent_failures) >= 5:
             audit.append(
                 event_type="dashboard_login_rate_limited",
@@ -358,7 +359,7 @@ def create_dashboard_app(
 
         expected = _resolve_dashboard_token(cfg, root, override_token=auth_token)
         if not hmac.compare_digest(token.strip(), expected):
-            failed_logins[client_ip].append(now_ts)
+            store.record_failed_login(client_ip, now_ts)
             audit.append(
                 event_type="dashboard_login_failed",
                 actor=f"ip:{client_ip}",
@@ -373,10 +374,11 @@ def create_dashboard_app(
                 status_code=401,
             )
 
-        failed_logins.pop(client_ip, None)
+        store.clear_failed_logins(client_ip)
 
         expires_epoch = int(time.time()) + (cfg.dashboard.session_ttl_minutes * 60)
         cookie_val = _sign_session_cookie(expected, expires_epoch)
+        csrf_val = _csrf_token_for_session(cookie_val, expected)
         audit.append(
             event_type="dashboard_login_success",
             actor="human:operator",
@@ -393,12 +395,20 @@ def create_dashboard_app(
             samesite="lax",
             max_age=cfg.dashboard.session_ttl_minutes * 60,
         )
+        resp.set_cookie(
+            key="harness_csrf",
+            value=csrf_val,
+            httponly=False,
+            samesite="lax",
+            max_age=cfg.dashboard.session_ttl_minutes * 60,
+        )
         return resp
 
     @app.post("/logout")
     async def logout_submit() -> RedirectResponse:
         resp = RedirectResponse(url="/login", status_code=303)
         resp.delete_cookie("harness_session")
+        resp.delete_cookie("harness_csrf")
         return resp
 
     @app.get("/assets/logo.png")
@@ -930,8 +940,11 @@ self.addEventListener('fetch', (event) => {
         cfg, root, audit, store = _ctx()
         body = await request.json()
         task_id = str(body.get("task_id", "studio-default"))
+        run_pytest = bool(body.get("run_pytest", False))
+        task = store.get_task(task_id)
+        tier = RiskTier(task["risk_tier"]) if task else cfg.policy.default_risk_tier
         runner = GateRunner(cfg, audit, root)
-        report = runner.run_all(task_id=task_id, run_pytest=False)
+        report = runner.run_all(task_id=task_id, risk_tier=tier, run_pytest=run_pytest)
         exporter = AegisTelemetryExporter(cfg, store, http_client=telemetry_http_client)
         exporter.emit(
             HarnessEvent(
@@ -967,6 +980,7 @@ self.addEventListener('fetch', (event) => {
             model_override=model_override,
             max_rounds=2,
             run_pytest=False,
+            auto_apply=True,
         )
         exporter = AegisTelemetryExporter(cfg, store, http_client=telemetry_http_client)
         exporter.emit(
@@ -1138,12 +1152,36 @@ self.addEventListener('fetch', (event) => {
         """
         return _page_shell("Dashboard", "dashboard", body)
 
-    @app.post("/approvals/{task_id}")
-    async def submit_approval(task_id: str, approver: str = Form(...)) -> RedirectResponse:
-        cfg, _root, audit, store = _ctx()
+    @app.post("/approvals/{task_id}", response_model=None)
+    async def submit_approval(
+        task_id: str,
+        request: Request,
+        approver: str = Form(""),
+        csrf_token: Optional[str] = Form(None),
+    ) -> Response:
+        cfg, root, audit, store = _ctx()
+        enabled = cfg.dashboard.auth_enabled if auth_enabled is None else auth_enabled
+        session_cookie = request.cookies.get("harness_session")
+        if enabled and session_cookie and not request.headers.get("authorization", "").startswith("Bearer "):
+            expected = _resolve_dashboard_token(cfg, root, override_token=auth_token)
+            expected_csrf = _csrf_token_for_session(session_cookie, expected)
+            provided_csrf = csrf_token or request.headers.get("x-csrf-token") or ""
+            if not provided_csrf or not hmac.compare_digest(provided_csrf, expected_csrf):
+                return JSONResponse({"error": "Invalid or missing CSRF token."}, status_code=403)
+
+        bound_operator = (
+            request.headers.get("x-harness-operator")
+            or request.cookies.get("harness_operator")
+            or approver
+        )
+        diff_hash = GitWorkflow(cfg, audit, root).diff_hash() if (root / ".git").exists() else None
         engine = PolicyEngine(cfg, audit, store)
         try:
-            decision = engine.record_approval(task_id=task_id, approver=approver)
+            decision = engine.record_approval(
+                task_id=task_id,
+                approver=bound_operator,
+                diff_hash=diff_hash,
+            )
         except ValueError as exc:
             return RedirectResponse(url=f"/?err={html.escape(str(exc))}", status_code=303)
         if decision.outcome == PolicyOutcome.DENY:
