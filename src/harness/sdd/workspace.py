@@ -58,7 +58,13 @@ class SpecKitWorkspace:
     def list_features(self) -> List[str]:
         if not self.specs_dir.is_dir():
             return []
-        return sorted(p.name for p in self.specs_dir.iterdir() if p.is_dir() and not p.name.startswith("."))
+        out: List[str] = []
+        for p in sorted(self.specs_dir.iterdir(), key=lambda x: x.name):
+            if not p.is_dir() or p.name.startswith("."):
+                continue
+            if any((p / fn).is_file() for fn in ("spec.md", "plan.md", "tasks.md")):
+                out.append(p.name)
+        return out
 
     def resolve_feature(self, feature: str) -> Path:
         cleaned = feature.strip()
@@ -139,5 +145,22 @@ class SpecKitWorkspace:
         fdir = self.resolve_feature(feature)
         if not fdir.is_dir():
             raise FileNotFoundError(f"Spec feature directory not found: {fdir}")
-        shutil.rmtree(fdir)
+        for fn in ("spec.md", "plan.md", "tasks.md"):
+            fp = fdir / fn
+            if fp.exists():
+                try:
+                    fp.unlink()
+                except OSError:
+                    pass
+        shutil.rmtree(fdir, ignore_errors=True)
+        if fdir.exists():
+            # On SMB mounts, open/locked `.smbdelete*` files can prevent rmdir; hide the remnant directory.
+            import time
+
+            hidden = self.specs_dir / f".deleted-{fdir.name}-{int(time.time() * 1000)}"
+            try:
+                fdir.rename(hidden)
+                shutil.rmtree(hidden, ignore_errors=True)
+            except OSError:
+                pass
         return fdir
