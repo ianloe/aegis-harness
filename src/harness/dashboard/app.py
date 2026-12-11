@@ -595,12 +595,9 @@ self.addEventListener('fetch', (event) => {
             </div>
             <button type="button" id="sdd-run-btn" style="margin-bottom:10px;">Develop Spec (SDD)</button>
             <div class="form-row">
-              <input type="text" id="sdd-new-slug" placeholder="New spec slug (e.g. auth-api)..." />
+              <input type="text" id="sdd-new-slug" placeholder="New spec name (e.g. auth-api)..." />
             </div>
-            <div class="form-row">
-              <textarea id="sdd-new-desc" rows="4" placeholder="Feature description, goals, and constraints..." style="width:100%;min-height:92px;padding:8px;border-radius:6px;border:1px solid var(--border);background:var(--input-bg);color:var(--text);font-family:inherit;font-size:0.88rem;resize:vertical;box-sizing:border-box;"></textarea>
-            </div>
-            <button type="button" id="sdd-init-btn" class="secondary">New Spec Feature</button>
+            <button type="button" id="sdd-init-btn" class="secondary">+ New Spec</button>
           </div>
 
           <div class="card">
@@ -616,11 +613,35 @@ self.addEventListener('fetch', (event) => {
                   <button type="button" class="secondary sdd-tab-btn" data-file="spec.md">spec.md</button>
                   <button type="button" class="secondary sdd-tab-btn" data-file="plan.md">plan.md</button>
                   <button type="button" class="secondary sdd-tab-btn" data-file="tasks.md">tasks.md</button>
+                  <button type="button" class="secondary" id="sdd-tpl-btn">Template Form</button>
                   <button type="button" class="secondary" id="sdd-mode-btn">Edit</button>
                   <button type="button" id="sdd-save-btn" style="display:none;">Save File</button>
                 </div>
               </div>
               <div id="sdd-editor-preview" class="md-view"></div>
+              <div id="sdd-template-form" style="display:none;padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--card);">
+                <div class="form-row">
+                  <label for="tpl-title">Feature Title</label>
+                  <input type="text" id="tpl-title" placeholder="e.g. OAuth2 Authentication Service" />
+                </div>
+                <div class="form-row">
+                  <label for="tpl-overview">Overview &amp; Goal</label>
+                  <textarea id="tpl-overview" rows="3" placeholder="What problem does this feature solve and why?" style="width:100%;padding:8px;border-radius:6px;border:1px solid var(--border);background:var(--input-bg);color:var(--text);font-family:inherit;font-size:0.86rem;resize:vertical;box-sizing:border-box;"></textarea>
+                </div>
+                <div class="form-row">
+                  <label for="tpl-reqs">Functional Requirements (one per line)</label>
+                  <textarea id="tpl-reqs" rows="3" placeholder="Users can sign in with OAuth2&#10;Tokens expire after 15 minutes" style="width:100%;padding:8px;border-radius:6px;border:1px solid var(--border);background:var(--input-bg);color:var(--text);font-family:inherit;font-size:0.86rem;resize:vertical;box-sizing:border-box;"></textarea>
+                </div>
+                <div class="form-row">
+                  <label for="tpl-criteria">Success Criteria (one per line)</label>
+                  <textarea id="tpl-criteria" rows="2" placeholder="Unit tests cover valid and invalid tokens&#10;All security gates pass" style="width:100%;padding:8px;border-radius:6px;border:1px solid var(--border);background:var(--input-bg);color:var(--text);font-family:inherit;font-size:0.86rem;resize:vertical;box-sizing:border-box;"></textarea>
+                </div>
+                <div class="form-row">
+                  <label for="tpl-constraints">Security &amp; Governance Constraints (one per line)</label>
+                  <textarea id="tpl-constraints" rows="2" placeholder="Fail closed on invalid signatures&#10;Never log raw tokens" style="width:100%;padding:8px;border-radius:6px;border:1px solid var(--border);background:var(--input-bg);color:var(--text);font-family:inherit;font-size:0.86rem;resize:vertical;box-sizing:border-box;"></textarea>
+                </div>
+                <button type="button" id="sdd-tpl-save-btn">Save Spec from Template</button>
+              </div>
               <textarea id="sdd-editor-textarea" rows="10" style="display:none;width:100%;min-height:220px;padding:10px;border-radius:6px;border:1px solid var(--border);background:var(--card);color:var(--text);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.84rem;resize:vertical;box-sizing:border-box;"></textarea>
             </div>
             <div id="chat-feed" class="chat-feed">
@@ -805,13 +826,15 @@ self.addEventListener('fetch', (event) => {
 
           var sddCache = null;
           var sddActiveFile = 'spec.md';
-          var sddEditMode = false;
+          var sddViewMode = 'preview';
           var sddPanel = document.getElementById('sdd-editor-panel');
           var sddTitle = document.getElementById('sdd-editor-title');
           var sddMeta = document.getElementById('sdd-editor-meta');
           var sddPreview = document.getElementById('sdd-editor-preview');
+          var sddTemplateForm = document.getElementById('sdd-template-form');
           var sddTextarea = document.getElementById('sdd-editor-textarea');
           var sddModeBtn = document.getElementById('sdd-mode-btn');
+          var sddTplBtn = document.getElementById('sdd-tpl-btn');
           var sddSaveBtn = document.getElementById('sdd-save-btn');
 
           function escapeHtml(str) {{
@@ -918,17 +941,28 @@ self.addEventListener('fetch', (event) => {
           }}
 
           function syncSddMode() {{
-            if (sddEditMode) {{
+            if (sddViewMode === 'template') {{
               sddPreview.style.display = 'none';
+              sddTextarea.style.display = 'none';
+              sddSaveBtn.style.display = 'none';
+              sddTemplateForm.style.display = 'block';
+              sddModeBtn.textContent = 'Edit';
+              sddTplBtn.style.borderColor = 'var(--accent)';
+            }} else if (sddViewMode === 'edit') {{
+              sddPreview.style.display = 'none';
+              sddTemplateForm.style.display = 'none';
               sddTextarea.style.display = 'block';
               sddSaveBtn.style.display = 'inline-block';
               sddModeBtn.textContent = 'Preview';
+              sddTplBtn.style.borderColor = 'var(--border)';
             }} else {{
               sddPreview.innerHTML = renderMarkdown(sddTextarea.value);
               sddPreview.style.display = 'block';
+              sddTemplateForm.style.display = 'none';
               sddTextarea.style.display = 'none';
               sddSaveBtn.style.display = 'none';
               sddModeBtn.textContent = 'Edit';
+              sddTplBtn.style.borderColor = 'var(--border)';
             }}
           }}
 
@@ -949,8 +983,60 @@ self.addEventListener('fetch', (event) => {
           }}
 
           sddModeBtn.addEventListener('click', function() {{
-            sddEditMode = !sddEditMode;
+            sddViewMode = (sddViewMode === 'edit') ? 'preview' : 'edit';
             syncSddMode();
+          }});
+
+          sddTplBtn.addEventListener('click', function() {{
+            sddActiveFile = 'spec.md';
+            sddViewMode = (sddViewMode === 'template') ? 'preview' : 'template';
+            if (sddCache && !document.getElementById('tpl-title').value) {{
+              document.getElementById('tpl-title').value = sddCache.feature;
+            }}
+            renderSddFile();
+          }});
+
+          document.getElementById('sdd-tpl-save-btn').addEventListener('click', async function() {{
+            if (!sddCache) return;
+            var title = document.getElementById('tpl-title').value.trim() || sddCache.feature;
+            var overview = document.getElementById('tpl-overview').value.trim() || 'TBD';
+            function toBullets(raw) {{
+              var lines = String(raw || '').split('\\n').map(function(s) {{ return s.trim(); }}).filter(Boolean);
+              return lines.length ? lines.map(function(s) {{ return '- ' + s; }}).join('\\n') : '- TBD';
+            }}
+            var md = [
+              '# Feature Specification: ' + title,
+              '',
+              '**Feature**: `' + sddCache.feature + '`',
+              '**Status**: Draft',
+              '',
+              '## Overview',
+              overview,
+              '',
+              '## Functional Requirements',
+              toBullets(document.getElementById('tpl-reqs').value),
+              '',
+              '## Success Criteria',
+              toBullets(document.getElementById('tpl-criteria').value),
+              '',
+              '## Security & Governance Constraints',
+              toBullets(document.getElementById('tpl-constraints').value),
+              ''
+            ].join('\\n');
+            var resp = await fetch('/api/studio/sdd/feature/' + encodeURIComponent(sddCache.feature), {{
+              method: 'POST',
+              headers: {{ 'Content-Type': 'application/json' }},
+              body: JSON.stringify({{ file: 'spec.md', content: md }})
+            }});
+            var data = await resp.json();
+            if (!resp.ok) {{
+              appendMsg('msg-err', 'Template Save Error', data.error || 'Failed to save spec', []);
+              return;
+            }}
+            sddActiveFile = 'spec.md';
+            sddViewMode = 'preview';
+            await loadSddFeature(sddCache.feature);
+            outEl.textContent = 'Saved ' + sddCache.feature + '/spec.md from template';
           }});
 
           async function loadSddFeature(feature) {{
@@ -1003,14 +1089,18 @@ self.addEventListener('fetch', (event) => {
           loadSddFeature(document.getElementById('sdd-feature-select').value);
 
           document.getElementById('sdd-init-btn').addEventListener('click', async function() {{
-            var slug = document.getElementById('sdd-new-slug').value.trim();
-            var desc = document.getElementById('sdd-new-desc').value.trim() || slug;
-            if (!slug) return;
+            var slugInput = document.getElementById('sdd-new-slug');
+            var slug = slugInput.value.trim();
+            if (!slug) {{
+              slugInput.focus();
+              outEl.textContent = 'Enter a short spec name (e.g. auth-api) first.';
+              return;
+            }}
             outEl.textContent = 'Creating Spec Kit feature...';
             var resp = await fetch('/api/studio/sdd/init', {{
               method: 'POST',
               headers: {{ 'Content-Type': 'application/json' }},
-              body: JSON.stringify({{ slug: slug, description: desc }})
+              body: JSON.stringify({{ slug: slug, description: slug }})
             }});
             var data = await resp.json();
             if (!resp.ok) {{
@@ -1025,11 +1115,16 @@ self.addEventListener('fetch', (event) => {
             sel.appendChild(opt);
             sel.value = data.feature;
             sddActiveFile = 'spec.md';
+            sddViewMode = 'template';
+            document.getElementById('tpl-title').value = slug;
+            document.getElementById('tpl-overview').value = '';
+            document.getElementById('tpl-reqs').value = '';
+            document.getElementById('tpl-criteria').value = '';
+            document.getElementById('tpl-constraints').value = '';
             await loadSddFeature(data.feature);
-            document.getElementById('sdd-new-slug').value = '';
-            document.getElementById('sdd-new-desc').value = '';
-            outEl.textContent = 'Created spec ' + data.feature;
-            appendMsg('msg-ai', 'Spec Kit Feature Created', 'Initialised specs/' + data.feature + '/ (spec.md, plan.md, tasks.md)', ['sdd:init']);
+            slugInput.value = '';
+            outEl.textContent = 'Created ' + data.feature + ' — fill in the template form and save.';
+            appendMsg('msg-ai', 'Spec Kit Feature Created', 'Initialised `specs/' + data.feature + '/`. Fill in the **Template Form** above and click **Save Spec from Template**.', ['sdd:init']);
           }});
 
           document.getElementById('sdd-run-btn').addEventListener('click', async function() {{
