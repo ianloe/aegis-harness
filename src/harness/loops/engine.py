@@ -120,6 +120,7 @@ class GovernedAgentLoop:
         task_id: str,
         goal: str,
         feature: Optional[str] = None,
+        features: Optional[List[str]] = None,
         changed_paths: Optional[List[str]] = None,
         max_iterations: int = 5,
         stagnation_limit: int = 2,
@@ -141,12 +142,20 @@ class GovernedAgentLoop:
         )
 
         spec_header = ""
-        if feature:
-            ctx = SpecKitWorkspace(self.root).load_feature_context(feature)
-            spec_header = (
-                f"\nSpec Feature `{feature}`:\n{ctx.spec_md[:1500]}\n"
-                f"Constitution:\n{ctx.constitution[:1000]}\n"
-            )
+        all_features: List[str] = []
+        for f in [*(features or []), *([feature] if feature else []), *self.store.list_task_specs(task_id)]:
+            if f and f not in all_features:
+                all_features.append(f)
+        if all_features:
+            ws = SpecKitWorkspace(self.root)
+            parts: List[str] = []
+            constitution = ws.load_constitution()
+            if constitution:
+                parts.append(f"Constitution:\n{constitution[:1000]}")
+            for feat in all_features:
+                ctx = ws.load_feature_context(feat)
+                parts.append(f"Spec Feature `{feat}`:\n{ctx.spec_md[:1500]}")
+            spec_header = "\n" + "\n\n".join(parts) + "\n"
 
         tracked_paths: List[str] = list(changed_paths or [])
         iterations: List[LoopIterationRecord] = []

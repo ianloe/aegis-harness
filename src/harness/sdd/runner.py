@@ -54,6 +54,7 @@ class SpecKitRunner:
         instructions: Optional[str] = None,
         model_override: Optional[str] = None,
         risk_tier: Optional[RiskTier] = None,
+        extra_features: Optional[List[str]] = None,
     ) -> SpecStageResult:
         """Execute a Spec Kit SDD stage under gateway, budget, and kill-switch governance."""
         if self.store.is_halted(task_id):
@@ -72,6 +73,19 @@ class SpecKitRunner:
             prompt_parts.extend(["", "Implementation Plan (`plan.md`):", ctx.plan_md[:3000]])
         if ctx.tasks_md and stage == "implement":
             prompt_parts.extend(["", "Tasks (`tasks.md`):", ctx.tasks_md[:2500]])
+
+        attached = extra_features if extra_features is not None else self.store.list_task_specs(task_id)
+        for other in attached:
+            if other == feature:
+                continue
+            try:
+                octx = self.workspace.load_feature_context(other)
+            except (FileNotFoundError, ValueError):
+                continue
+            if octx.spec_md:
+                prompt_parts.extend(["", f"Additional Attached Spec (`{other}/spec.md`):", octx.spec_md[:2000]])
+            if octx.plan_md and stage in ("tasks", "implement"):
+                prompt_parts.extend(["", f"Additional Attached Plan (`{other}/plan.md`):", octx.plan_md[:1500]])
         if instructions:
             prompt_parts.extend(["", f"Additional Instructions: {instructions}"])
 

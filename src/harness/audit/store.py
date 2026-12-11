@@ -112,6 +112,13 @@ CREATE TABLE IF NOT EXISTS graph_runs (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS task_specs (
+    task_id TEXT NOT NULL,
+    feature TEXT NOT NULL,
+    added_at TEXT NOT NULL,
+    PRIMARY KEY (task_id, feature)
+);
 """
 
 
@@ -511,3 +518,29 @@ class StateStore:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM graph_runs WHERE run_id = ?", (run_id,)).fetchone()
             return dict(row) if row else None
+
+    def add_task_spec(self, task_id: str, feature: str, now_iso: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO task_specs (task_id, feature, added_at) VALUES (?, ?, ?)",
+                (task_id, feature, now_iso),
+            )
+
+    def remove_task_spec(self, task_id: str, feature: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM task_specs WHERE task_id = ? AND feature = ?",
+                (task_id, feature),
+            )
+
+    def remove_feature_from_all_tasks(self, feature: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM task_specs WHERE feature = ?", (feature,))
+
+    def list_task_specs(self, task_id: str) -> List[str]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT feature FROM task_specs WHERE task_id = ? ORDER BY added_at ASC, feature ASC",
+                (task_id,),
+            ).fetchall()
+            return [str(r["feature"]) for r in rows]

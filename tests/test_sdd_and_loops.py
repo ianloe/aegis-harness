@@ -217,8 +217,9 @@ def test_coding_studio_sdd_endpoints_and_ui(tmp_path: Path, monkeypatch) -> None
     assert "Develop Spec (SDD)" in studio_html
     assert "sdd-editor-textarea" in studio_html
     assert "Save File" in studio_html
-    assert "Browse Spec Library" in studio_html
+    assert "Spec Library" in studio_html
     assert "sdd-library-panel" in studio_html
+    assert "task-specs-chips" in studio_html
 
     manual_html = client.get("/manual").text
     assert "Spec-Driven Development (SDD)" in manual_html
@@ -266,3 +267,50 @@ def test_coding_studio_sdd_endpoints_and_ui(tmp_path: Path, monkeypatch) -> None
     assert del_resp.json()["deleted"] is True
     assert not (tmp_path / f"specs/{feature}").exists()
     assert client.delete(f"/api/studio/sdd/feature/{feature}").status_code == 404
+
+
+def test_multi_spec_task_attachment_and_prompt_injection(tmp_path: Path, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+    from harness.dashboard import create_dashboard_app
+
+    monkeypatch.setenv("AGNES_API_KEY", "test-key")
+    cfg_path, _cfg, _ = init_workspace(root=tmp_path, project_name="multi-spec", asset_code="AI-001")
+    captured_prompts: list[str] = []
+
+    def gw_handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode("utf-8"))
+        captured_prompts.append(body["messages"][-1]["content"])
+        return httpx.Response(
+            200,
+            json={
+                "model": "agnes-coder",
+                "choices": [{"message": {"content": "Implemented both specs."}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 12},
+            },
+        )
+
+    app = create_dashboard_app(
+        cfg_path,
+        gateway_http_client=httpx.Client(transport=httpx.MockTransport(gw_handler)),
+        auth_enabled=False,
+    )
+    client = TestClient(app)
+
+    f1 = client.post("/api/studio/sdd/init", json={"slug": "auth-policy", "description": "Auth"}).json()["feature"]
+    f2 = client.post("/api/studio/sdd/init", json={"slug": "csrf-guard", "description": "CSRF"}).json()["feature"]
+    client.post(f"/api/studio/sdd/feature/{f1}", json={"file": "spec.md", "content": "# Auth\nUse Argon2id.\n"})
+    client.post(f"/api/studio/sdd/feature/{f2}", json={"file": "spec.md", "content": "# CSRF\nUse SameSite=Lax.\n"})
+
+    task_id = client.post("/api/studio/tasks", json={"title": "Multi-spec task", "risk_tier": "low"}).json()["task_id"]
+    assert client.post(f"/api/studio/tasks/{task_id}/specs", json={"feature": f1}).json()["specs"] == [f1]
+    assert client.post(f"/api/studio/tasks/{task_id}/specs", json={"feature": f2}).json()["specs"] == [f1, f2]
+
+    prompt_resp = client.post(
+        "/api/studio/prompt",
+        json={"task_id": task_id, "model": "agnes-coder", "prompt": "Write login handler"},
+    )
+    assert prompt_resp.status_code == 200
+    assert "Use Argon2id." in captured_prompts[-1]
+    assert "Use SameSite=Lax." in captured_prompts[-1]
+
+    assert client.delete(f"/api/studio/tasks/{task_id}/specs/{f1}").json()["specs"] == [f2]

@@ -581,10 +581,17 @@ self.addEventListener('fetch', (event) => {
             <hr style="border:0;border-top:1px solid var(--border);margin:14px 0;" />
             <h3>Spec Kit SDD</h3>
             <div class="form-row">
-              <label>Feature Spec</label>
+              <label>Primary Feature Spec</label>
               <select id="sdd-feature-select">{sdd_opts}</select>
             </div>
-            <button type="button" id="sdd-library-btn" class="secondary" style="margin-bottom:10px;width:100%;">Browse Spec Library</button>
+            <div style="display:flex;gap:6px;margin-bottom:10px;">
+              <button type="button" id="sdd-attach-btn" class="secondary" style="flex:1;">+ Add to Task</button>
+              <button type="button" id="sdd-library-btn" class="secondary" style="flex:1;">Spec Library</button>
+            </div>
+            <div class="form-row">
+              <label>Specs Attached to Task</label>
+              <div id="task-specs-chips" class="chips" style="min-height:22px;"></div>
+            </div>
             <div class="form-row">
               <label>SDD Stage</label>
               <select id="sdd-stage-select">
@@ -1103,6 +1110,88 @@ self.addEventListener('fetch', (event) => {
           var sddLibraryList = document.getElementById('sdd-library-list');
           var sddLibraryFilter = document.getElementById('sdd-library-filter');
           var sddLibraryItems = [];
+          var taskSpecs = [];
+          var taskSpecsChips = document.getElementById('task-specs-chips');
+
+          function renderTaskSpecs() {{
+            taskSpecsChips.innerHTML = '';
+            if (!taskSpecs.length) {{
+              taskSpecsChips.innerHTML = '<span class="help">None attached (select from library or dropdown).</span>';
+              return;
+            }}
+            taskSpecs.forEach(function(feat) {{
+              var chip = document.createElement('span');
+              chip.className = 'chip';
+              chip.style.cssText = 'display:inline-flex;align-items:center;gap:5px;border-color:var(--accent);color:var(--text);cursor:pointer;';
+              var label = document.createElement('span');
+              label.textContent = feat;
+              label.title = 'Click to preview ' + feat;
+              label.addEventListener('click', async function() {{
+                var sel = document.getElementById('sdd-feature-select');
+                sel.value = feat;
+                sddActiveFile = 'spec.md';
+                sddViewMode = 'preview';
+                await loadSddFeature(feat);
+              }});
+              var rm = document.createElement('button');
+              rm.type = 'button';
+              rm.textContent = '×';
+              rm.title = 'Remove from task';
+              rm.style.cssText = 'border:0;background:none;color:var(--bad);cursor:pointer;padding:0 2px;font-weight:bold;';
+              rm.addEventListener('click', async function() {{
+                await detachSpecFromTask(feat);
+              }});
+              chip.appendChild(label);
+              chip.appendChild(rm);
+              taskSpecsChips.appendChild(chip);
+            }});
+          }}
+
+          async function loadTaskSpecs() {{
+            var taskId = document.getElementById('task-select').value;
+            if (!taskId) return;
+            var resp = await fetch('/api/studio/tasks/' + encodeURIComponent(taskId) + '/specs');
+            if (!resp.ok) return;
+            var data = await resp.json();
+            taskSpecs = data.specs || [];
+            renderTaskSpecs();
+            if (sddLibraryPanel.style.display === 'block') renderSpecLibrary();
+          }}
+
+          async function attachSpecToTask(feature) {{
+            var taskId = document.getElementById('task-select').value;
+            if (!taskId || !feature) return;
+            var resp = await fetch('/api/studio/tasks/' + encodeURIComponent(taskId) + '/specs', {{
+              method: 'POST',
+              headers: {{ 'Content-Type': 'application/json' }},
+              body: JSON.stringify({{ feature: feature }})
+            }});
+            if (!resp.ok) return;
+            var data = await resp.json();
+            taskSpecs = data.specs || [];
+            renderTaskSpecs();
+            if (sddLibraryPanel.style.display === 'block') renderSpecLibrary();
+            outEl.textContent = 'Added ' + feature + ' to task ' + taskId;
+          }}
+
+          async function detachSpecFromTask(feature) {{
+            var taskId = document.getElementById('task-select').value;
+            if (!taskId || !feature) return;
+            var resp = await fetch('/api/studio/tasks/' + encodeURIComponent(taskId) + '/specs/' + encodeURIComponent(feature), {{
+              method: 'DELETE'
+            }});
+            if (!resp.ok) return;
+            var data = await resp.json();
+            taskSpecs = data.specs || [];
+            renderTaskSpecs();
+            if (sddLibraryPanel.style.display === 'block') renderSpecLibrary();
+            outEl.textContent = 'Removed ' + feature + ' from task ' + taskId;
+          }}
+
+          document.getElementById('task-select').addEventListener('change', loadTaskSpecs);
+          document.getElementById('sdd-attach-btn').addEventListener('click', function() {{
+            attachSpecToTask(document.getElementById('sdd-feature-select').value);
+          }});
 
           function renderSpecLibrary() {{
             var q = String(sddLibraryFilter.value || '').trim().toLowerCase();
@@ -1140,11 +1229,24 @@ self.addEventListener('fetch', (event) => {
               info.innerHTML = '<div><strong>' + escapeHtml(item.title || item.feature) + '</strong> <code style="font-size:0.8rem;">' + escapeHtml(item.feature) + '</code></div>' +
                 '<div class="help" style="margin-top:2px;">' + escapeHtml(item.summary || 'No summary yet.') + '</div>' +
                 '<div class="chips">' + badges.map(function(b) {{ return '<span class="chip">' + escapeHtml(b) + '</span>'; }}).join('') + '</div>';
+              var isAttached = taskSpecs.indexOf(item.feature) !== -1;
               var btn = document.createElement('button');
               btn.type = 'button';
-              btn.textContent = (item.feature === active) ? 'Active' : 'Use Spec';
-              if (item.feature === active) btn.className = 'secondary';
+              btn.textContent = isAttached ? 'Remove from Task' : '+ Add to Task';
+              if (isAttached) btn.className = 'secondary';
               btn.addEventListener('click', async function(ev) {{
+                ev.stopPropagation();
+                if (isAttached) {{
+                  await detachSpecFromTask(item.feature);
+                }} else {{
+                  await attachSpecToTask(item.feature);
+                }}
+              }});
+              var useBtn = document.createElement('button');
+              useBtn.type = 'button';
+              useBtn.className = 'secondary';
+              useBtn.textContent = (item.feature === active) ? 'Primary' : 'Set Primary';
+              useBtn.addEventListener('click', async function(ev) {{
                 ev.stopPropagation();
                 var sel = document.getElementById('sdd-feature-select');
                 var exists = Array.prototype.some.call(sel.options, function(o) {{ return o.value === item.feature; }});
@@ -1159,8 +1261,7 @@ self.addEventListener('fetch', (event) => {
                 sddActiveFile = 'spec.md';
                 sddViewMode = 'preview';
                 await loadSddFeature(item.feature);
-                sddLibraryPanel.style.display = 'none';
-                outEl.textContent = 'Selected spec ' + item.feature;
+                outEl.textContent = 'Primary spec set to ' + item.feature;
               }});
               var delBtn = document.createElement('button');
               delBtn.type = 'button';
@@ -1171,8 +1272,9 @@ self.addEventListener('fetch', (event) => {
                 await deleteSddFeature(item.feature);
               }});
               var actions = document.createElement('div');
-              actions.style.cssText = 'display:flex;gap:6px;align-items:center;';
+              actions.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;';
               actions.appendChild(btn);
+              actions.appendChild(useBtn);
               actions.appendChild(delBtn);
               row.appendChild(info);
               row.appendChild(actions);
@@ -1205,6 +1307,7 @@ self.addEventListener('fetch', (event) => {
               sddCache = null;
               await loadSddFeature(sel.value);
             }}
+            await loadTaskSpecs();
             outEl.textContent = 'Deleted spec ' + feature;
           }}
 
@@ -1233,6 +1336,7 @@ self.addEventListener('fetch', (event) => {
           sddLibraryFilter.addEventListener('input', renderSpecLibrary);
 
           loadSddFeature(document.getElementById('sdd-feature-select').value);
+          loadTaskSpecs();
 
           document.getElementById('sdd-init-btn').addEventListener('click', async function() {{
             var slugInput = document.getElementById('sdd-new-slug');
@@ -1443,9 +1547,28 @@ self.addEventListener('fetch', (event) => {
             http_client=gateway_http_client,
             aegis_http_client=telemetry_http_client,
         )
+        attached_specs = store.list_task_specs(task_id)
+        effective_prompt = prompt
+        if attached_specs:
+            ws = SpecKitWorkspace(root)
+            spec_blocks: List[str] = []
+            for feat in attached_specs:
+                try:
+                    ctx = ws.load_feature_context(feat)
+                except (FileNotFoundError, ValueError):
+                    continue
+                if ctx.spec_md:
+                    spec_blocks.append(f"### Spec: {feat}\n{ctx.spec_md[:2000]}")
+            if spec_blocks:
+                effective_prompt = (
+                    "Follow all attached specifications below:\n\n"
+                    + "\n\n".join(spec_blocks)
+                    + f"\n\n---\nUser Request:\n{prompt}"
+                )
+
         try:
             result = gw.complete(
-                prompt=prompt,
+                prompt=effective_prompt,
                 task_type=task_type,
                 task_id=task_id,
                 actor="human:studio",
@@ -1660,7 +1783,7 @@ self.addEventListener('fetch', (event) => {
 
     @app.delete("/api/studio/sdd/feature/{feature}")
     async def studio_sdd_delete_feature(feature: str) -> JSONResponse:
-        cfg, root, audit, _store = _ctx()
+        cfg, root, audit, store = _ctx()
         ws = SpecKitWorkspace(root)
         try:
             ws.delete_feature(feature)
@@ -1668,6 +1791,7 @@ self.addEventListener('fetch', (event) => {
             return JSONResponse({"error": str(exc)}, status_code=400)
         except FileNotFoundError as exc:
             return JSONResponse({"error": str(exc)}, status_code=404)
+        store.remove_feature_from_all_tasks(feature)
         audit.append(
             event_type="sdd_feature_deleted",
             actor="human:studio",
@@ -1678,6 +1802,64 @@ self.addEventListener('fetch', (event) => {
             details={"feature": feature},
         )
         return JSONResponse({"feature": feature, "deleted": True})
+
+    @app.get("/api/studio/tasks/{task_id}/specs")
+    async def studio_task_list_specs(task_id: str) -> JSONResponse:
+        _cfg, _root, _audit, store = _ctx()
+        return JSONResponse({"task_id": task_id, "specs": store.list_task_specs(task_id)})
+
+    @app.post("/api/studio/tasks/{task_id}/specs")
+    async def studio_task_add_spec(task_id: str, request: Request) -> JSONResponse:
+        cfg, root, audit, store = _ctx()
+        body = await request.json()
+        feature = str(body.get("feature", "")).strip()
+        if not feature:
+            return JSONResponse({"error": "Feature name is required."}, status_code=400)
+        ws = SpecKitWorkspace(root)
+        try:
+            ws.load_feature_context(feature)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except FileNotFoundError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        if not store.get_task(task_id):
+            store.create_task(
+                task_id=task_id,
+                title="Studio task",
+                risk_tier=cfg.policy.default_risk_tier.value,
+                branch=f"{cfg.git.branch_prefix}{task_id}",
+                requester="human:studio",
+                active_model=cfg.gateway.default_model,
+                now_iso=utc_now_iso(),
+            )
+        store.add_task_spec(task_id, feature, utc_now_iso())
+        audit.append(
+            event_type="task_spec_added",
+            actor="human:studio",
+            outcome="success",
+            task_id=task_id,
+            repository=cfg.project.name,
+            policy_version=cfg.policy.version,
+            data_classification=cfg.project.data_classification.value,
+            details={"feature": feature},
+        )
+        return JSONResponse({"task_id": task_id, "specs": store.list_task_specs(task_id)})
+
+    @app.delete("/api/studio/tasks/{task_id}/specs/{feature}")
+    async def studio_task_remove_spec(task_id: str, feature: str) -> JSONResponse:
+        cfg, _root, audit, store = _ctx()
+        store.remove_task_spec(task_id, feature)
+        audit.append(
+            event_type="task_spec_removed",
+            actor="human:studio",
+            outcome="success",
+            task_id=task_id,
+            repository=cfg.project.name,
+            policy_version=cfg.policy.version,
+            data_classification=cfg.project.data_classification.value,
+            details={"feature": feature},
+        )
+        return JSONResponse({"task_id": task_id, "specs": store.list_task_specs(task_id)})
 
     @app.post("/api/studio/sdd/init")
     async def studio_sdd_init(request: Request) -> JSONResponse:
