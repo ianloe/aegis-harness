@@ -4,6 +4,8 @@
 
 **Aegis Harness** is a security-first and governance-first wrapper for AI-assisted coding. It sits between developers, coding agents, models, and Git so that Spec-Driven Development (SDD), iterative agent loops, multi-agent workflow graphs, Model Gateway calls, four-state check-in gates, policy decisions, diff-bound approvals, and kill-switch events are policy-checked, logged to a tamper-evident audit chain, and emitted as telemetry to **Aegis**.
 
+[![ianloe/aegis-harness, explained in a one-minute video](https://gitdiagram.com/api/video/file?username=ianloe&repo=aegis-harness&format=poster)](https://gitdiagram.com/ianloe/aegis-harness/video)
+
 ## Capabilities
 
 ### Spec-Driven Development (GitHub Spec Kit Compatible)
