@@ -1211,7 +1211,7 @@ self.addEventListener('fetch', (event) => {
             sddLibraryList.innerHTML = '';
             filtered.forEach(function(item) {{
               var row = document.createElement('div');
-              row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px;border:1px solid ' + (item.feature === active ? 'var(--accent)' : 'var(--border)') + ';border-radius:6px;background:var(--card);cursor:pointer;';
+              row.style.cssText = 'display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:10px;border:1px solid ' + (item.feature === active ? 'var(--accent)' : 'var(--border)') + ';border-radius:6px;background:var(--card);cursor:pointer;';
               row.title = 'Click to preview ' + item.feature;
               row.addEventListener('click', async function() {{
                 sddActiveFile = 'spec.md';
@@ -1220,7 +1220,7 @@ self.addEventListener('fetch', (event) => {
                 outEl.textContent = 'Previewing ' + item.feature;
               }});
               var info = document.createElement('div');
-              info.style.flex = '1';
+              info.style.cssText = 'flex:1;min-width:0;';
               var badges = [];
               if (item.has_spec) badges.push('spec.md');
               if (item.has_plan) badges.push('plan.md');
@@ -1229,11 +1229,13 @@ self.addEventListener('fetch', (event) => {
               info.innerHTML = '<div><strong>' + escapeHtml(item.title || item.feature) + '</strong> <code style="font-size:0.8rem;">' + escapeHtml(item.feature) + '</code></div>' +
                 '<div class="help" style="margin-top:2px;">' + escapeHtml(item.summary || 'No summary yet.') + '</div>' +
                 '<div class="chips">' + badges.map(function(b) {{ return '<span class="chip">' + escapeHtml(b) + '</span>'; }}).join('') + '</div>';
+              var btnCss = 'padding:4px 8px;font-size:0.78rem;white-space:nowrap;width:100%;text-align:center;';
               var isAttached = taskSpecs.indexOf(item.feature) !== -1;
               var btn = document.createElement('button');
               btn.type = 'button';
               btn.textContent = isAttached ? 'Remove from Task' : '+ Add to Task';
               if (isAttached) btn.className = 'secondary';
+              btn.style.cssText = btnCss;
               btn.addEventListener('click', async function(ev) {{
                 ev.stopPropagation();
                 if (isAttached) {{
@@ -1246,6 +1248,7 @@ self.addEventListener('fetch', (event) => {
               useBtn.type = 'button';
               useBtn.className = 'secondary';
               useBtn.textContent = (item.feature === active) ? 'Primary' : 'Set Primary';
+              useBtn.style.cssText = btnCss;
               useBtn.addEventListener('click', async function(ev) {{
                 ev.stopPropagation();
                 var sel = document.getElementById('sdd-feature-select');
@@ -1266,13 +1269,13 @@ self.addEventListener('fetch', (event) => {
               var delBtn = document.createElement('button');
               delBtn.type = 'button';
               delBtn.textContent = 'Delete';
-              delBtn.style.cssText = 'background:var(--bad);color:#fff;';
+              delBtn.style.cssText = btnCss + 'background:var(--bad);color:#fff;';
               delBtn.addEventListener('click', async function(ev) {{
                 ev.stopPropagation();
                 await deleteSddFeature(item.feature);
               }});
               var actions = document.createElement('div');
-              actions.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;';
+              actions.style.cssText = 'display:flex;flex-direction:column;gap:4px;align-items:stretch;min-width:124px;flex-shrink:0;';
               actions.appendChild(btn);
               actions.appendChild(useBtn);
               actions.appendChild(delBtn);
