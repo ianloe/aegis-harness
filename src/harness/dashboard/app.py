@@ -627,6 +627,7 @@ self.addEventListener('fetch', (event) => {
                   <button type="button" class="secondary" id="sdd-tpl-btn">Template Form</button>
                   <button type="button" class="secondary" id="sdd-mode-btn">Edit</button>
                   <button type="button" id="sdd-save-btn" style="display:none;">Save File</button>
+                  <button type="button" id="sdd-delete-btn" style="background:var(--bad);color:#fff;">Delete</button>
                 </div>
               </div>
               <div id="sdd-editor-preview" class="md-view"></div>
@@ -847,6 +848,7 @@ self.addEventListener('fetch', (event) => {
           var sddModeBtn = document.getElementById('sdd-mode-btn');
           var sddTplBtn = document.getElementById('sdd-tpl-btn');
           var sddSaveBtn = document.getElementById('sdd-save-btn');
+          var sddDeleteBtn = document.getElementById('sdd-delete-btn');
 
           function escapeHtml(str) {{
             return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -1160,11 +1162,56 @@ self.addEventListener('fetch', (event) => {
                 sddLibraryPanel.style.display = 'none';
                 outEl.textContent = 'Selected spec ' + item.feature;
               }});
+              var delBtn = document.createElement('button');
+              delBtn.type = 'button';
+              delBtn.textContent = 'Delete';
+              delBtn.style.cssText = 'background:var(--bad);color:#fff;';
+              delBtn.addEventListener('click', async function(ev) {{
+                ev.stopPropagation();
+                await deleteSddFeature(item.feature);
+              }});
+              var actions = document.createElement('div');
+              actions.style.cssText = 'display:flex;gap:6px;align-items:center;';
+              actions.appendChild(btn);
+              actions.appendChild(delBtn);
               row.appendChild(info);
-              row.appendChild(btn);
+              row.appendChild(actions);
               sddLibraryList.appendChild(row);
             }});
           }}
+
+          async function deleteSddFeature(feature) {{
+            if (!feature) return;
+            if (!window.confirm('Delete spec "' + feature + '" and all its files?')) return;
+            var resp = await fetch('/api/studio/sdd/feature/' + encodeURIComponent(feature), {{ method: 'DELETE' }});
+            var data = await resp.json();
+            if (!resp.ok) {{
+              appendMsg('msg-err', 'Delete Spec Error', data.error || 'Failed to delete spec', []);
+              return;
+            }}
+            var sel = document.getElementById('sdd-feature-select');
+            Array.prototype.slice.call(sel.options).forEach(function(o) {{
+              if (o.value === feature) sel.removeChild(o);
+            }});
+            if (sel.options.length === 0) {{
+              var emptyOpt = document.createElement('option');
+              emptyOpt.value = '';
+              emptyOpt.textContent = '(no specs yet)';
+              sel.appendChild(emptyOpt);
+            }}
+            sddLibraryItems = sddLibraryItems.filter(function(it) {{ return it.feature !== feature; }});
+            if (sddLibraryPanel.style.display === 'block') renderSpecLibrary();
+            if (sddCache && sddCache.feature === feature) {{
+              sddCache = null;
+              await loadSddFeature(sel.value);
+            }}
+            outEl.textContent = 'Deleted spec ' + feature;
+          }}
+
+          sddDeleteBtn.addEventListener('click', async function() {{
+            if (!sddCache) return;
+            await deleteSddFeature(sddCache.feature);
+          }});
 
           document.getElementById('sdd-library-btn').addEventListener('click', async function() {{
             if (sddLibraryPanel.style.display === 'block') {{
@@ -1610,6 +1657,27 @@ self.addEventListener('fetch', (event) => {
             details={"feature": feature, "file": filename},
         )
         return JSONResponse({"feature": feature, "file": filename, "saved": True})
+
+    @app.delete("/api/studio/sdd/feature/{feature}")
+    async def studio_sdd_delete_feature(feature: str) -> JSONResponse:
+        cfg, root, audit, _store = _ctx()
+        ws = SpecKitWorkspace(root)
+        try:
+            ws.delete_feature(feature)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except FileNotFoundError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        audit.append(
+            event_type="sdd_feature_deleted",
+            actor="human:studio",
+            outcome="success",
+            repository=cfg.project.name,
+            policy_version=cfg.policy.version,
+            data_classification=cfg.project.data_classification.value,
+            details={"feature": feature},
+        )
+        return JSONResponse({"feature": feature, "deleted": True})
 
     @app.post("/api/studio/sdd/init")
     async def studio_sdd_init(request: Request) -> JSONResponse:

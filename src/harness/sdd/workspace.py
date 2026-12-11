@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
 from typing import List, Optional
 
@@ -131,4 +132,12 @@ class SpecKitWorkspace:
         (fdir / "spec.md").write_text(_template_or_default("spec-template.md", spec_default), encoding="utf-8")
         (fdir / "plan.md").write_text(_template_or_default("plan-template.md", plan_default), encoding="utf-8")
         (fdir / "tasks.md").write_text(_template_or_default("tasks-template.md", tasks_default), encoding="utf-8")
+        return fdir
+
+    def delete_feature(self, feature: str) -> Path:
+        """Delete a feature specification directory inside `specs/`."""
+        fdir = self.resolve_feature(feature)
+        if not fdir.is_dir():
+            raise FileNotFoundError(f"Spec feature directory not found: {fdir}")
+        shutil.rmtree(fdir)
         return fdir

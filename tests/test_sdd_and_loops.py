@@ -260,3 +260,9 @@ def test_coding_studio_sdd_endpoints_and_ui(tmp_path: Path, monkeypatch) -> None
     assert run_resp.status_code == 200
     assert "specs/001-rate-limiter/plan.md" in run_resp.json()["updated_files"]
     assert "Studio SDD plan." in (tmp_path / "specs/001-rate-limiter/plan.md").read_text(encoding="utf-8")
+
+    del_resp = client.delete(f"/api/studio/sdd/feature/{feature}")
+    assert del_resp.status_code == 200
+    assert del_resp.json()["deleted"] is True
+    assert not (tmp_path / f"specs/{feature}").exists()
+    assert client.delete(f"/api/studio/sdd/feature/{feature}").status_code == 404
