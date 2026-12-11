@@ -217,6 +217,8 @@ def test_coding_studio_sdd_endpoints_and_ui(tmp_path: Path, monkeypatch) -> None
     assert "Develop Spec (SDD)" in studio_html
     assert "sdd-editor-textarea" in studio_html
     assert "Save File" in studio_html
+    assert "Browse Spec Library" in studio_html
+    assert "sdd-library-panel" in studio_html
 
     manual_html = client.get("/manual").text
     assert "Spec-Driven Development (SDD)" in manual_html
@@ -247,7 +249,9 @@ def test_coding_studio_sdd_endpoints_and_ui(tmp_path: Path, monkeypatch) -> None
 
     list_resp = client.get("/api/studio/sdd/features")
     assert list_resp.status_code == 200
-    assert any(item["feature"] == "001-rate-limiter" for item in list_resp.json()["features"])
+    feat_item = next(item for item in list_resp.json()["features"] if item["feature"] == "001-rate-limiter")
+    assert feat_item["title"] == "Edited Spec"
+    assert feat_item["has_spec"] is True
 
     run_resp = client.post(
         "/api/studio/sdd/run",

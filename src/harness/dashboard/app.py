@@ -584,6 +584,7 @@ self.addEventListener('fetch', (event) => {
               <label>Feature Spec</label>
               <select id="sdd-feature-select">{sdd_opts}</select>
             </div>
+            <button type="button" id="sdd-library-btn" class="secondary" style="margin-bottom:10px;width:100%;">Browse Spec Library</button>
             <div class="form-row">
               <label>SDD Stage</label>
               <select id="sdd-stage-select">
@@ -603,6 +604,16 @@ self.addEventListener('fetch', (event) => {
           <div class="card">
             <h2>Governed Coding Studio</h2>
             <p class="help">Every prompt is scanned for prompt injection, redacted for secrets and PII, policy-checked, audited, and emitted to Aegis (<code>{html.escape(cfg.aegis.endpoint)}</code>).</p>
+            <div id="sdd-library-panel" style="display:none;margin-bottom:12px;padding:12px;border:1px solid var(--accent);border-radius:8px;background:var(--input-bg);">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                <strong>Spec Library</strong>
+                <div style="display:flex;gap:8px;align-items:center;">
+                  <input type="text" id="sdd-library-filter" placeholder="Filter specs..." style="padding:5px 8px;border-radius:6px;border:1px solid var(--border);background:var(--card);color:var(--text);font-size:0.85rem;" />
+                  <button type="button" class="secondary" id="sdd-library-close-btn">Close</button>
+                </div>
+              </div>
+              <div id="sdd-library-list" style="display:flex;flex-direction:column;gap:8px;max-height:300px;overflow-y:auto;"></div>
+            </div>
             <div id="sdd-editor-panel" style="display:none;margin-bottom:12px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--input-bg);">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
                 <div>
@@ -1086,6 +1097,86 @@ self.addEventListener('fetch', (event) => {
             outEl.textContent = 'Saved ' + sddCache.feature + '/' + sddActiveFile;
           }});
 
+          var sddLibraryPanel = document.getElementById('sdd-library-panel');
+          var sddLibraryList = document.getElementById('sdd-library-list');
+          var sddLibraryFilter = document.getElementById('sdd-library-filter');
+          var sddLibraryItems = [];
+
+          function renderSpecLibrary() {{
+            var q = String(sddLibraryFilter.value || '').trim().toLowerCase();
+            var active = document.getElementById('sdd-feature-select').value;
+            var filtered = sddLibraryItems.filter(function(item) {{
+              if (!q) return true;
+              return (
+                item.feature.toLowerCase().indexOf(q) !== -1 ||
+                String(item.title || '').toLowerCase().indexOf(q) !== -1 ||
+                String(item.summary || '').toLowerCase().indexOf(q) !== -1
+              );
+            }});
+            if (!filtered.length) {{
+              sddLibraryList.innerHTML = '<div class="help">No matching specs found.</div>';
+              return;
+            }}
+            sddLibraryList.innerHTML = '';
+            filtered.forEach(function(item) {{
+              var row = document.createElement('div');
+              row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px;border:1px solid ' + (item.feature === active ? 'var(--accent)' : 'var(--border)') + ';border-radius:6px;background:var(--card);';
+              var info = document.createElement('div');
+              info.style.flex = '1';
+              var badges = [];
+              if (item.has_spec) badges.push('spec.md');
+              if (item.has_plan) badges.push('plan.md');
+              if (item.has_tasks) badges.push('tasks.md');
+              badges.push(item.completed_tasks + '/' + item.total_tasks + ' tasks');
+              info.innerHTML = '<div><strong>' + escapeHtml(item.title || item.feature) + '</strong> <code style="font-size:0.8rem;">' + escapeHtml(item.feature) + '</code></div>' +
+                '<div class="help" style="margin-top:2px;">' + escapeHtml(item.summary || 'No summary yet.') + '</div>' +
+                '<div class="chips">' + badges.map(function(b) {{ return '<span class="chip">' + escapeHtml(b) + '</span>'; }}).join('') + '</div>';
+              var btn = document.createElement('button');
+              btn.type = 'button';
+              btn.textContent = (item.feature === active) ? 'Active' : 'Use Spec';
+              if (item.feature === active) btn.className = 'secondary';
+              btn.addEventListener('click', async function() {{
+                var sel = document.getElementById('sdd-feature-select');
+                var exists = Array.prototype.some.call(sel.options, function(o) {{ return o.value === item.feature; }});
+                if (!exists) {{
+                  if (sel.options.length === 1 && !sel.options[0].value) sel.innerHTML = '';
+                  var opt = document.createElement('option');
+                  opt.value = item.feature;
+                  opt.textContent = item.feature;
+                  sel.appendChild(opt);
+                }}
+                sel.value = item.feature;
+                sddActiveFile = 'spec.md';
+                sddViewMode = 'preview';
+                await loadSddFeature(item.feature);
+                sddLibraryPanel.style.display = 'none';
+                outEl.textContent = 'Selected spec ' + item.feature;
+              }});
+              row.appendChild(info);
+              row.appendChild(btn);
+              sddLibraryList.appendChild(row);
+            }});
+          }}
+
+          document.getElementById('sdd-library-btn').addEventListener('click', async function() {{
+            if (sddLibraryPanel.style.display === 'block') {{
+              sddLibraryPanel.style.display = 'none';
+              return;
+            }}
+            var resp = await fetch('/api/studio/sdd/features');
+            if (!resp.ok) return;
+            var data = await resp.json();
+            sddLibraryItems = data.features || [];
+            sddLibraryPanel.style.display = 'block';
+            renderSpecLibrary();
+          }});
+
+          document.getElementById('sdd-library-close-btn').addEventListener('click', function() {{
+            sddLibraryPanel.style.display = 'none';
+          }});
+
+          sddLibraryFilter.addEventListener('input', renderSpecLibrary);
+
           loadSddFeature(document.getElementById('sdd-feature-select').value);
 
           document.getElementById('sdd-init-btn').addEventListener('click', async function() {{
@@ -1438,9 +1529,25 @@ self.addEventListener('fetch', (event) => {
         items = []
         for name in ws.list_features():
             ctx = ws.load_feature_context(name)
+            spec_lines = [ln.strip() for ln in ctx.spec_md.splitlines() if ln.strip()]
+            title = name
+            summary = ""
+            for ln in spec_lines:
+                if ln.startswith("# "):
+                    title = ln[2:].replace("Feature Specification:", "").strip() or name
+                    break
+            for ln in spec_lines:
+                if not ln.startswith("#") and not ln.startswith("**"):
+                    summary = ln[:140]
+                    break
             items.append(
                 {
                     "feature": name,
+                    "title": title,
+                    "summary": summary,
+                    "has_spec": bool(ctx.spec_md.strip()),
+                    "has_plan": bool(ctx.plan_md.strip()),
+                    "has_tasks": bool(ctx.tasks_md.strip()),
                     "completed_tasks": ctx.completed_count,
                     "total_tasks": ctx.total_count,
                 }
