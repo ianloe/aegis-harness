@@ -9,8 +9,9 @@
 ## Capabilities
 
 ### Spec-Driven Development (GitHub Spec Kit Compatible)
-- **Workspace Discovery & Scaffolding** (`src/harness/sdd/workspace.py`): Reads `.specify/memory/constitution.md`, scaffolds numbered feature specifications under `specs/<NNN>-<slug>/` (`spec.md`, `plan.md`, `tasks.md`), parses `tasks.md` checklists, and enforces path-containment on feature directories.
-- **Governed SDD Runner** (`src/harness/sdd/runner.py`, `harness sdd`): Executes `specify`, `plan`, `tasks`, and `implement` stages through `ModelGateway` with secret/PII redaction, USD budget ceilings, kill-switch checks, `AuditChain` provenance, and safe patch application.
+- **Workspace Discovery, Scaffolding & Deletion** (`src/harness/sdd/workspace.py`): Reads `.specify/memory/constitution.md`, scaffolds numbered feature specifications under `specs/<NNN>-<slug>/` (`spec.md`, `plan.md`, `tasks.md`), parses `tasks.md` checklists, enforces path-containment on feature directories, and supports audited deletion (`delete_feature()`).
+- **Preloaded Security Spec Library** (`specs/sec-001-*` through `specs/sec-008-*`): Includes ready-to-use security specifications covering password policy, session management, CSRF protection, SSRF protection, authentication abuse protection, transport and security headers, input validation/output encoding, and security logging/monitoring.
+- **Multi-Spec Task Attachment & Governed SDD Runner** (`src/harness/sdd/runner.py`, `harness sdd`): Executes `specify`, `plan`, `tasks`, and `implement` stages through `ModelGateway` with secret/PII redaction, USD budget ceilings, kill-switch checks, `AuditChain` provenance, safe patch application, and automatic injection of all specifications attached to a task.
 
 ### Governed Agent Loops (Loop Engineering)
 - **Bounded Iterative Execution** (`src/harness/loops/engine.py`, `harness loop run`): Orchestrates `code -> gate -> remediate -> verify` loops with a pluggable `CodingAgentAdapter` (`GatewayCodingAdapter` default).
@@ -49,7 +50,7 @@
 
 ### Tamper-Evident Audit Chain & SQLite State Store
 - **Append-Only Audit Log** (`src/harness/audit/chain.py`): SHA-256 `prev_hash -> entry_hash` chaining in `.harness/audit.jsonl`, `harness audit verify` tamper detection (including post-checkpoint truncation detection), and HMAC-SHA256 signed daily checkpoints (`harness audit checkpoint`).
-- **Operational State Store** (`src/harness/audit/store.py`): SQLite database tracking tasks, spend, sessions, `diff_hash`-bound approvals, `loop_runs`, `graph_runs`, `active_processes`, `revoked_tokens`, `login_attempts`, telemetry queue, and checkpoints.
+- **Operational State Store** (`src/harness/audit/store.py`): SQLite database tracking tasks, spend, sessions, `task_specs` (multi-spec task attachments), `diff_hash`-bound approvals, `loop_runs`, `graph_runs`, `active_processes`, `revoked_tokens`, `login_attempts`, telemetry queue, and checkpoints.
 
 ### Telemetry & Mock Aegis Server
 - **Pydantic & OpenTelemetry Standard** (`src/harness/telemetry/schema.py`, `src/harness/telemetry/exporter.py`): Emits `HarnessEvent` records as OpenTelemetry OTLP spans (`/api/telemetry/pydantic`), Aegis ingestion events (`/api/telemetry/ingest`), and MCP/A2A protocol events (`/api/telemetry/mcp-a2a`), with `Authorization: Bearer aegis_...` authentication.
@@ -59,7 +60,9 @@
 
 ### Local Web Dashboard, Coding Studio & Configuration UI
 - **Local Web Dashboard & PWA** (`harness dashboard`, `src/harness/dashboard/app.py`): Protected by token authentication (`HARNESS_DASHBOARD_TOKEN` or `.harness/keys/dashboard.token`, signed `HttpOnly` session cookies, per-session CSRF tokens, persisted login rate limiting, and Bearer auth for `/api/*`).
-- **Governed Coding Studio** (`/studio`): Interactive workspace for creating tasks, switching models, sending coding prompts with injection blocking and redaction, running checks, and triggering **Audit & Fix** with automatic patch application.
+- **Governed Coding Studio** (`/studio`): Interactive workspace for creating tasks, switching models, sending coding prompts (with injection blocking, redaction, and multi-spec context injection), running checks, and triggering **Audit & Fix** with automatic patch application. Includes:
+  - **Searchable Spec Library**: Browse all specs under `specs/`, click any row to preview formatted Markdown, attach or remove multiple specs on the active task (`+ Add to Task` / `Remove from Task`), set the primary spec, or delete specs from the library.
+  - **Spec Editor & Guided Template Form**: View formatted Markdown (`Preview`), edit raw `spec.md`/`plan.md`/`tasks.md` (`Edit`), or create new specs with a structured **Template Form** (`+ New Spec`) and run SDD stages (`specify`, `plan`, `tasks`, `implement`).
 - **Configuration Webapp & User Manual** (`/config`, `/manual`, `harness report`): Form-based `.harness/config.yaml` and three-tier policy editor with plain-English parameter descriptions, interactive documentation, and CLI governance reporting.
 
 ### Threat Model, Runbook & Container Deployment
