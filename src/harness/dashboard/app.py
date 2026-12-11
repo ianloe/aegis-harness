@@ -1120,7 +1120,14 @@ self.addEventListener('fetch', (event) => {
             sddLibraryList.innerHTML = '';
             filtered.forEach(function(item) {{
               var row = document.createElement('div');
-              row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px;border:1px solid ' + (item.feature === active ? 'var(--accent)' : 'var(--border)') + ';border-radius:6px;background:var(--card);';
+              row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px;border:1px solid ' + (item.feature === active ? 'var(--accent)' : 'var(--border)') + ';border-radius:6px;background:var(--card);cursor:pointer;';
+              row.title = 'Click to preview ' + item.feature;
+              row.addEventListener('click', async function() {{
+                sddActiveFile = 'spec.md';
+                sddViewMode = 'preview';
+                await loadSddFeature(item.feature);
+                outEl.textContent = 'Previewing ' + item.feature;
+              }});
               var info = document.createElement('div');
               info.style.flex = '1';
               var badges = [];
@@ -1135,7 +1142,8 @@ self.addEventListener('fetch', (event) => {
               btn.type = 'button';
               btn.textContent = (item.feature === active) ? 'Active' : 'Use Spec';
               if (item.feature === active) btn.className = 'secondary';
-              btn.addEventListener('click', async function() {{
+              btn.addEventListener('click', async function(ev) {{
+                ev.stopPropagation();
                 var sel = document.getElementById('sdd-feature-select');
                 var exists = Array.prototype.some.call(sel.options, function(o) {{ return o.value === item.feature; }});
                 if (!exists) {{
